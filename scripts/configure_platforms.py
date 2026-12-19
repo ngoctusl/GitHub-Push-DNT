@@ -326,6 +326,9 @@ import android.os.FileObserver
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.widget.RemoteViews
 import java.io.File
@@ -580,6 +583,41 @@ class BuildMonitorService : Service() {
                 .build()
         }
 
+        fun formatColoredStatusTitle(status: String, title: String): CharSequence {
+            val (symbol, color) = when (status) {
+                "building" -> "↻ " to 0xFF3B82F6.toInt()
+                "error" -> "✕ " to 0xFFEF4444.toInt()
+                else -> "✓ " to 0xFF22C55E.toInt()
+            }
+            val ssb = SpannableStringBuilder()
+            ssb.append(symbol)
+            ssb.setSpan(ForegroundColorSpan(color), 0, symbol.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            ssb.append(title)
+            return ssb
+        }
+
+        fun formatColoredStatusSummary(
+            buildingCount: Int,
+            successCount: Int,
+            errorCount: Int,
+            fallbackTotal: Int
+        ): CharSequence {
+            val ssb = SpannableStringBuilder()
+            fun appendPart(text: String, color: Int) {
+                if (ssb.isNotEmpty()) ssb.append(" • ")
+                val start = ssb.length
+                ssb.append(text)
+                ssb.setSpan(ForegroundColorSpan(color), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (buildingCount > 0) appendPart("↻ $buildingCount đang build", 0xFF3B82F6.toInt())
+            if (successCount > 0) appendPart("✓ $successCount xong", 0xFF22C55E.toInt())
+            if (errorCount > 0) appendPart("✕ $errorCount lỗi", 0xFFEF4444.toInt())
+            if (ssb.isEmpty()) {
+                ssb.append("${fallbackTotal.coerceAtLeast(1)} thông báo")
+            }
+            return ssb
+        }
+
         fun buildGroupSummaryNotification(
             context: Context,
             pendingIntent: PendingIntent,
@@ -589,21 +627,15 @@ class BuildMonitorService : Service() {
             errorCount: Int,
             latestStatus: String
         ): Notification {
-            val statusParts = mutableListOf<String>()
-            if (buildingCount > 0) statusParts.add("⏳ $buildingCount đang build")
-            if (successCount > 0) statusParts.add("✅ $successCount xong")
-            if (errorCount > 0) statusParts.add("❌ $errorCount lỗi")
-            val statusSummary = if (statusParts.isNotEmpty()) {
-                statusParts.joinToString(" • ")
-            } else {
-                "${lines.size.coerceAtLeast(1)} thông báo"
-            }
-
-            val summaryTitle = "GitHub Push - DNT • $statusSummary"
-            val summaryText = lines.firstOrNull() ?: statusSummary
+            val coloredSummary = formatColoredStatusSummary(
+                buildingCount,
+                successCount,
+                errorCount,
+                lines.size
+            )
             val inbox = NotificationCompat.InboxStyle()
-                .setBigContentTitle(summaryTitle)
-                .setSummaryText(statusSummary)
+                .setBigContentTitle("GitHub Push - DNT")
+                .setSummaryText(coloredSummary)
             for (line in lines.take(6)) {
                 inbox.addLine(line)
             }
@@ -615,8 +647,8 @@ class BuildMonitorService : Service() {
             return NotificationCompat.Builder(context, CHANNEL_PROGRESS)
                 .setSmallIcon(statusSmallIcon(summaryIconStatus))
                 .setColor(statusColor(summaryIconStatus))
-                .setContentTitle(summaryTitle)
-                .setContentText(summaryText)
+                .setContentTitle("GitHub Push - DNT")
+                .setContentText(coloredSummary)
                 .setStyle(inbox)
                 .setGroup(GROUP_KEY_BUILDS)
                 .setGroupSummary(true)
@@ -1143,11 +1175,7 @@ class MainActivity : FlutterActivity() {
             now
         }
 
-        val statusPrefix = when (status) {
-            "building" -> "⏳ "
-            "error" -> "❌ "
-            else -> "✅ "
-        }
+        val coloredTitle = BuildMonitorService.formatColoredStatusTitle(status, title)
         val channelId = if (silentUpdate) BuildMonitorService.CHANNEL_PROGRESS else BuildMonitorService.CHANNEL_ALERT
         val extrasBundle = Bundle().apply {
             putString(BuildMonitorService.EXTRA_BUILD_STATUS, status)
@@ -1156,7 +1184,7 @@ class MainActivity : FlutterActivity() {
         val childBuilder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(BuildMonitorService.statusSmallIcon(status))
             .setColor(BuildMonitorService.statusColor(status))
-            .setContentTitle("$statusPrefix$title")
+            .setContentTitle(coloredTitle)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .addExtras(extrasBundle)
