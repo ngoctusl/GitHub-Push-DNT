@@ -571,7 +571,10 @@ class GitHubApiService {
       final txtFiles = archive.files
           .where((f) => f.isFile && f.name.toLowerCase().endsWith('.txt'))
           .toList();
-      if (txtFiles.isEmpty) return '';
+      if (txtFiles.isEmpty) {
+        lastLogError = 'Gói log ZIP trên GitHub trống (job bị hủy hoặc dừng trước khi chạy step)';
+        return '';
+      }
 
       final normalizedPreferred = preferredJobNames
           .map((n) => n.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ''))
@@ -606,6 +609,38 @@ class GitHubApiService {
     } catch (e) {
       lastLogError = 'Lỗi giải nén ZIP log: $e';
       return '';
+    }
+  }
+
+  /// Layer 3 fallback: fetches GitHub Check Run annotations for a job
+  /// (captures startup/billing/YAML/runner errors when no step log file exists).
+  Future<List<String>> listJobAnnotations(String owner, String repo, int jobId) async {
+    try {
+      final res = await _get(
+        Uri.parse('$_baseUrl/repos/$owner/$repo/check-runs/$jobId/annotations?per_page=30'),
+        headers: _headers,
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) return <String>[];
+      final data = _decodeBody(res);
+      if (data is! List) return <String>[];
+      final out = <String>[];
+      for (final item in data) {
+        if (item is Map<String, dynamic>) {
+          final msg = (item['message'] ?? '').toString().trim();
+          if (msg.isEmpty) continue;
+          final title = (item['title'] ?? '').toString().trim();
+          final path = (item['path'] ?? '').toString().trim();
+          final line = (item['start_line'] as num?)?.toInt() ?? 0;
+          final loc = (path.isNotEmpty && path != '.github')
+              ? (line > 0 ? '$path:$line: ' : '$path: ')
+              : '';
+          final prefix = title.isNotEmpty ? '[$title] ' : '';
+          out.add('$loc$prefix$msg');
+        }
+      }
+      return out;
+    } catch (_) {
+      return <String>[];
     }
   }
 

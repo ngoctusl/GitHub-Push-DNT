@@ -551,6 +551,20 @@ class BuildMonitorManager extends ChangeNotifier {
         }
       }
 
+      // Layer 3 fallback: fetch GitHub Check Run annotations (captures startup/billing/YAML errors with 0 steps)
+      if (jobLogs.isEmpty) {
+        for (final job in targetJobs.take(4)) {
+          final annotations = await api.listJobAnnotations(owner, repo, job.id);
+          if (annotations.isNotEmpty) {
+            final text = annotations.join('\n');
+            jobLogs[job.id] = text;
+            rawBuffer.writeln('=== ${job.name} (Annotations) ===');
+            rawBuffer.writeln(text);
+            rawBuffer.writeln('');
+          }
+        }
+      }
+
       final diagReason = api.lastLogError;
       final aiPrompt = ErrorLogExtractor.buildAiFixPrompt(
         run: run,

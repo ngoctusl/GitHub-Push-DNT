@@ -217,7 +217,8 @@ class ErrorLogExtractor {
     if (failedJobs.isNotEmpty) {
       for (final job in failedJobs) {
         final steps = job.failedSteps.isEmpty ? 'Không rõ step' : job.failedSteps.join(', ');
-        sb.writeln('- Job lỗi: ${job.name} → Step: $steps');
+        final concLabel = job.conclusion.isNotEmpty ? ' [${job.conclusion}]' : '';
+        sb.writeln('- Job lỗi: ${job.name}$concLabel → Step: $steps');
       }
     }
 
