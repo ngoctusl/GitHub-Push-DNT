@@ -1131,28 +1131,45 @@ class ZipAutoWatcherService extends ChangeNotifier {
         final activeRun = runningBeforePush.first;
         final est = monitor.estimateBuildProgress(targetRepo.fullName, activeRun);
         pushNoticeBody = est.percent < 20
-            ? 'Đã hủy build cũ #${activeRun.runNumber} (${est.percent}%) • Đang đẩy ${item.changedCount} tệp...'
-            : 'Build cũ #${activeRun.runNumber} (${est.percent}%) vẫn chạy • Đang đẩy ${item.changedCount} tệp...';
+            ? 'Đẩy code 0% • Đã hủy build cũ #${activeRun.runNumber} (${est.percent}%)'
+            : 'Đẩy code 0% • Build cũ #${activeRun.runNumber} vẫn chạy';
       } else {
-        pushNoticeBody = '${verPrefix}Đang đẩy ${item.changedCount} tệp lên GitHub...';
+        pushNoticeBody = 'Đẩy code 0% • ${verPrefix}${item.changedCount} tệp lên GitHub';
       }
       await nativeBridge.showAlertNotification(
         id: notifId,
         title: monitor.displayNameFor(targetRepo.fullName),
         body: pushNoticeBody,
-        status: 'building',
+        status: 'uploading',
         isError: false,
         openTab: 'projects',
         progress: 0,
       );
       await monitor.cancelEarlyRunningBuilds(targetRepo.fullName, maxPercent: 20);
       final verTag = item.detectedVersion != null ? 'v${item.detectedVersion} ' : '';
+      int lastNotifPct = -1;
       await api.atomicPushFiles(
         owner: targetRepo.owner,
         repo: targetRepo.name,
         branch: targetRepo.defaultBranch,
         files: item.stagedFiles,
         commitMessage: '${isAutoMode ? "Tự động cập nhật" : "Cập nhật"} $verTag(${item.zipName})',
+        onProgress: (done, total, stage) {
+          final pct = total > 0 ? ((done * 95) ~/ total).clamp(5, 95) : 50;
+          if (pct - lastNotifPct >= 15 || done == total) {
+            lastNotifPct = pct;
+            nativeBridge.showAlertNotification(
+              id: notifId,
+              title: monitor.displayNameFor(targetRepo.fullName),
+              body: 'Đẩy code $pct% ($done/$total tệp) • ${verPrefix}Đang tải lên GitHub',
+              status: 'uploading',
+              isError: false,
+              openTab: 'projects',
+              progress: pct,
+              silentUpdate: true,
+            );
+          }
+        },
       );
 
       _failedPushCooldown.remove(item.signature);

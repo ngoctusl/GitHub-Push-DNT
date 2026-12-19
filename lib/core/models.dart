@@ -135,10 +135,10 @@ class WorkflowRunInfo {
 
   bool get isCompleted => status == 'completed';
   bool get isSuccess => isCompleted && conclusion == 'success';
+  bool get isCancelled => isCompleted && conclusion == 'cancelled';
   bool get isFailure =>
       isCompleted &&
       (conclusion == 'failure' ||
-          conclusion == 'cancelled' ||
           conclusion == 'timed_out' ||
           conclusion == 'action_required');
   bool get isRunning => !isCompleted;

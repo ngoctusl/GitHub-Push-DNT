@@ -575,10 +575,13 @@ class _BuildsScreenState extends State<BuildsScreen> {
         : null;
 
     if (run.isRunning) {
-      accent = const Color(0xFF3B82F6);
-      titleColor = isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8);
-      statusIcon = Icons.sync;
-      final baseLabel = run.status == 'queued' ? 'Đang chờ' : 'Đang build';
+      final isQueued = run.status == 'queued';
+      accent = isQueued ? const Color(0xFF06B6D4) : const Color(0xFF3B82F6);
+      titleColor = isQueued
+          ? (isDark ? const Color(0xFF67E8F9) : const Color(0xFF0E7490))
+          : (isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8));
+      statusIcon = isQueued ? Icons.schedule_rounded : Icons.sync;
+      final baseLabel = isQueued ? 'Chờ build' : 'Đang build';
       statusLabel = progressEst != null
           ? '$baseLabel ${progressEst.percent}% • ${progressEst.elapsedLabel}'
           : baseLabel;
@@ -587,6 +590,11 @@ class _BuildsScreenState extends State<BuildsScreen> {
       titleColor = isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1);
       statusIcon = Icons.verified_rounded;
       statusLabel = 'Hoàn thành';
+    } else if (run.isCancelled) {
+      accent = const Color(0xFFF59E0B);
+      titleColor = isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
+      statusIcon = Icons.cancel_outlined;
+      statusLabel = 'Đã hủy';
     } else {
       accent = const Color(0xFFEF4444);
       titleColor = isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
@@ -636,6 +644,29 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
                   : const Icon(Icons.content_copy_rounded, size: 17, color: Colors.white),
+            ),
+          ),
+        ),
+      );
+    } else if (run.isCancelled) {
+      final isRerunning = _rerunningIds.contains(run.id);
+      quickAction = Material(
+        color: const Color(0xFFF59E0B),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: isRerunning ? null : () => _rerunBuild(run),
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Center(
+              child: isRerunning
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0F172A)),
+                    )
+                  : const Icon(Icons.replay_rounded, size: 18, color: Color(0xFF0F172A)),
             ),
           ),
         ),
@@ -703,12 +734,14 @@ class _BuildsScreenState extends State<BuildsScreen> {
                         metaLine,
                         style: TextStyle(
                           fontSize: 12,
-                          fontWeight: run.isRunning || run.isFailure ? FontWeight.w600 : FontWeight.w500,
+                          fontWeight: run.isRunning || run.isFailure || run.isCancelled ? FontWeight.w600 : FontWeight.w500,
                           color: run.isRunning
                               ? const Color(0xFF60A5FA)
                               : (run.isFailure
                                   ? const Color(0xFFF87171)
-                                  : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569))),
+                                  : (run.isCancelled
+                                      ? const Color(0xFFFBBF24)
+                                      : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569)))),
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -719,7 +752,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 if (quickAction != null) ...[
                   const SizedBox(width: 8),
                   Tooltip(
-                    message: run.isFailure ? 'Copy lỗi cho AI' : 'Copy link tải bản mới nhất',
+                    message: run.isFailure ? 'Copy lỗi cho AI' : (run.isCancelled ? 'Chạy lại build' : 'Copy link tải bản mới nhất'),
                     child: quickAction,
                   ),
                 ],
@@ -802,6 +835,9 @@ class _BuildsScreenState extends State<BuildsScreen> {
     } else if (r.isSuccess) {
       c = const Color(0xFF16A34A);
       icon = Icons.check_circle_outline;
+    } else if (r.isCancelled) {
+      c = const Color(0xFFF59E0B);
+      icon = Icons.cancel_outlined;
     } else {
       c = const Color(0xFFDC2626);
       icon = Icons.error_outline;
@@ -815,7 +851,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
         color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(55),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: (r.isFailure && isLatest) || r.isRunning
+          color: ((r.isFailure || r.isCancelled) && isLatest) || r.isRunning
               ? c.withAlpha(110)
               : Theme.of(context).colorScheme.outlineVariant.withAlpha(90),
         ),
@@ -892,6 +928,30 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 ),
                 icon: const Icon(Icons.stop_circle_outlined, size: 16),
                 label: const Text('Hủy build', style: TextStyle(fontSize: 12.5)),
+              ),
+            ),
+          ],
+          if (r.isCancelled && isLatest) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _rerunningIds.contains(r.id) ? null : () => _rerunBuild(r),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: _rerunningIds.contains(r.id)
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.replay_rounded, size: 15),
+                label: Text(
+                  _rerunningIds.contains(r.id) ? 'Đang chạy lại...' : 'Chạy lại (Re-run)',
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
             ),
           ],

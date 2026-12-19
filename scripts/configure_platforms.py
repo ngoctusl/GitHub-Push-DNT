@@ -470,7 +470,7 @@ class BuildMonitorService : Service() {
                 .setAutoCancel(true)
                 .setContentIntent(childPendingIntent)
 
-            if (status == "building" && progress in 0..100) {
+            if ((status == "building" || status == "uploading") && progress in 0..100) {
                 childBuilder.setProgress(100, progress, false)
             }
 
@@ -561,13 +561,15 @@ class BuildMonitorService : Service() {
         }
 
         fun statusColor(status: String): Int = when (status) {
+            "uploading" -> 0xFFA855F7.toInt()
             "building" -> 0xFF2563EB.toInt()
             "error" -> 0xFFDC2626.toInt()
+            "cancelled" -> 0xFFF59E0B.toInt()
             else -> 0xFF16A34A.toInt()
         }
 
         fun statusSmallIcon(status: String): Int = when (status) {
-            "building" -> R.drawable.ic_stat_upload
+            "uploading", "building" -> R.drawable.ic_stat_upload
             "error" -> R.drawable.ic_stat_error
             else -> R.drawable.ic_stat_done
         }
@@ -673,7 +675,7 @@ class BuildMonitorService : Service() {
                 }
                 setTextViewText(R.id.notif_title, title)
                 setTextViewText(R.id.notif_body, body)
-                if (status == "building" && progress in 0..100) {
+                if ((status == "building" || status == "uploading") && progress in 0..100) {
                     setViewVisibility(R.id.notif_progress, View.VISIBLE)
                     setProgressBar(R.id.notif_progress, 100, progress, false)
                 } else {
@@ -721,8 +723,10 @@ class BuildMonitorService : Service() {
 
         fun formatColoredStatusTitle(status: String, title: String): CharSequence {
             val (symbol, color) = when (status) {
+                "uploading" -> "↑ " to 0xFFA855F7.toInt()
                 "building" -> "↻ " to 0xFF3B82F6.toInt()
                 "error" -> "✕ " to 0xFFEF4444.toInt()
+                "cancelled" -> "⊘ " to 0xFFF59E0B.toInt()
                 else -> "✓ " to 0xFF22C55E.toInt()
             }
             val ssb = SpannableStringBuilder()
@@ -972,6 +976,17 @@ class BuildMonitorService : Service() {
                         openTab = "projects",
                         progress = -1,
                         silentUpdate = false
+                    )
+                } else if (conclusion == "cancelled") {
+                    postBuildAlertNotification(
+                        context = this,
+                        id = notifId,
+                        title = displayName,
+                        body = "$transition • Đã hủy build",
+                        status = "cancelled",
+                        openTab = "projects",
+                        progress = -1,
+                        silentUpdate = true
                     )
                 } else {
                     val reason = if (conclusion.isNotEmpty()) conclusion else "failure"
@@ -1592,7 +1607,7 @@ class MainActivity : FlutterActivity() {
             .setAutoCancel(true)
             .setContentIntent(childPendingIntent)
 
-        if (status == "building" && progress in 0..100) {
+        if ((status == "building" || status == "uploading") && progress in 0..100) {
             childBuilder.setProgress(100, progress, false)
         }
 
@@ -1631,8 +1646,9 @@ class MainActivity : FlutterActivity() {
                 val extras = sbn.notification.extras
                 val st = extras.getString(BuildMonitorService.EXTRA_BUILD_STATUS) ?: "success"
                 when (st) {
-                    "building" -> buildingCount++
+                    "uploading", "building" -> buildingCount++
                     "error" -> errorCount++
+                    "cancelled" -> {}
                     else -> successCount++
                 }
                 val t = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString() ?: ""

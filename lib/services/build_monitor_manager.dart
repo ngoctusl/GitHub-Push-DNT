@@ -367,7 +367,7 @@ class BuildMonitorManager extends ChangeNotifier {
     await nativeBridge.showAlertNotification(
       id: _repoNotifId(fullName),
       title: displayNameFor(fullName),
-      body: '$transition${_filesSuffix(fullName)} • 5% (Đang khởi tạo)',
+      body: '5% • Đang build • $transition${_filesSuffix(fullName)}',
       status: 'building',
       isError: false,
       openTab: 'projects',
@@ -545,6 +545,19 @@ class BuildMonitorManager extends ChangeNotifier {
               openTab: 'projects',
             );
             onRepoBuildSuccess?.call(fullName);
+          } else if (latest.isCancelled) {
+            _lastPushedFilesByRepo.remove(fullName);
+            final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+            final transition = _formatVersionTransition(prevVer, targetVer);
+            await nativeBridge.showAlertNotification(
+              id: _repoNotifId(fullName),
+              title: displayNameFor(fullName),
+              body: '$transition • Đã hủy build',
+              status: 'cancelled',
+              isError: false,
+              openTab: 'projects',
+              silentUpdate: true,
+            );
           } else if (latest.isFailure) {
             _lastPushedFilesByRepo.remove(fullName);
             final report = await fetchFailedRunReport(latest);
