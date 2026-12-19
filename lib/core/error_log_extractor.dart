@@ -101,30 +101,33 @@ class ErrorLogExtractor {
       }
     }
 
-    // Tier 1 first: exact compiler/file errors + 1 immediate code line
-    final matchedIndices = <int>{};
+    // Tier 1 first: exact compiler/file error headlines
+    final headlineIndices = <int>[];
     for (int i = 0; i < lines.length; i++) {
       final line = lines[i];
       if (_isNoiseLine(line)) continue;
       if (_matchesAny(line, _primaryPatterns)) {
-        matchedIndices.add(i);
-        if (i + 1 < lines.length && !_isNoiseLine(lines[i + 1])) {
-          matchedIndices.add(i + 1);
-        }
+        headlineIndices.add(i);
       }
     }
 
     // Tier 2 fallback only if no Tier 1 compiler error was found
-    if (matchedIndices.isEmpty) {
+    if (headlineIndices.isEmpty) {
       for (int i = 0; i < lines.length; i++) {
         final line = lines[i];
         if (_isNoiseLine(line)) continue;
         if (_matchesAny(line, _fallbackPatterns)) {
-          matchedIndices.add(i);
-          if (i + 1 < lines.length && !_isNoiseLine(lines[i + 1])) {
-            matchedIndices.add(i + 1);
-          }
+          headlineIndices.add(i);
         }
+      }
+    }
+
+    // Normal mode (<= maxChars): keep each error headline + 1 immediate code line
+    final matchedIndices = <int>{};
+    for (final i in headlineIndices) {
+      matchedIndices.add(i);
+      if (i + 1 < lines.length && !_isNoiseLine(lines[i + 1])) {
+        matchedIndices.add(i + 1);
       }
     }
 
@@ -158,9 +161,45 @@ class ErrorLogExtractor {
       deduped.add('... (đã gộp thêm $suppressedCount dòng lỗi trùng lặp)');
     }
 
-    final result = deduped.join('\n').trim();
-    if (result.length <= maxChars) return result;
-    return '...[rút gọn]...\n${result.substring(result.length - maxChars)}';
+    final normalResult = deduped.join('\n').trim();
+    if (normalResult.length <= maxChars) return normalResult;
+
+    // Overflow mode (> maxChars): compress to 1 line per unique error headline + (xN) count
+    // so AI receives ALL distinct errors instead of truncating the list
+    final overflowBudget = (maxChars * 1.5).round();
+    if (headlineIndices.isNotEmpty) {
+      final firstBySig = <String, String>{};
+      final countBySig = <String, int>{};
+      final orderedSigs = <String>[];
+      for (final idx in headlineIndices) {
+        final line = lines[idx].trim();
+        final sig = _errorSignature(line);
+        if (!firstBySig.containsKey(sig)) {
+          firstBySig[sig] = line;
+          orderedSigs.add(sig);
+        }
+        countBySig[sig] = (countBySig[sig] ?? 0) + 1;
+      }
+
+      final compactLines = <String>[];
+      for (final sig in orderedSigs) {
+        final cnt = countBySig[sig] ?? 1;
+        final text = firstBySig[sig]!;
+        compactLines.add(cnt > 1 ? '$text (x$cnt)' : text);
+      }
+      final compactResult = compactLines.join('\n').trim();
+      if (compactResult.length <= overflowBudget) {
+        return compactResult;
+      }
+      // Extreme overflow: keep 75% head (root-cause errors) + 25% tail (final failure)
+      final headLen = (overflowBudget * 0.75).round();
+      final tailLen = overflowBudget - headLen;
+      return '${compactResult.substring(0, headLen)}\n... (đã rút gọn bớt phần giữa) ...\n${compactResult.substring(compactResult.length - tailLen)}';
+    }
+
+    final headLen = (maxChars * 0.75).round();
+    final tailLen = maxChars - headLen;
+    return '${normalResult.substring(0, headLen)}\n... (đã rút gọn bớt phần giữa) ...\n${normalResult.substring(normalResult.length - tailLen)}';
   }
 
   /// Builds a concise, ready-to-paste Vietnamese prompt for AI debugging.
