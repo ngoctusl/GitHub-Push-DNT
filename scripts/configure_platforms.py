@@ -118,13 +118,28 @@ NOTIF_BUILD_STATUS_XML = """<?xml version="1.0" encoding="utf-8"?>
     android:paddingEnd="12dp"
     android:paddingBottom="10dp">
 
-    <ImageView
-        android:id="@+id/notif_status_icon"
-        android:layout_width="42dp"
-        android:layout_height="42dp"
-        android:layout_marginEnd="12dp"
-        android:contentDescription="Trạng thái build"
-        android:scaleType="fitCenter" />
+    <FrameLayout
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_marginEnd="12dp">
+
+        <ImageView
+            android:id="@+id/notif_app_icon"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_gravity="center_vertical|start"
+            android:contentDescription="GitHub Push - DNT"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_notif_app_icon" />
+
+        <ImageView
+            android:id="@+id/notif_status_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_gravity="bottom|end"
+            android:contentDescription="Trạng thái build"
+            android:scaleType="fitCenter" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="0dp"
@@ -211,9 +226,14 @@ import android.graphics.RectF
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Environment
+import android.os.FileObserver
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
 import android.view.View
 import android.widget.RemoteViews
-import android.os.IBinder
+import java.io.File
 import androidx.core.app.NotificationCompat
 
 class BuildMonitorService : Service() {
@@ -221,9 +241,17 @@ class BuildMonitorService : Service() {
     companion object {
         const val CHANNEL_MONITOR = "dnt_build_monitor_channel"
         const val CHANNEL_ALERT = "dnt_build_alert_v2"
+        const val GROUP_KEY_BUILDS = "com.dnt.github_push_dnt.ALL"
+        const val GROUP_KEY_WATCHER = "com.dnt.github_push_dnt.ALL"
+        const val GROUP_KEY_UPDATE = "com.dnt.github_push_dnt.APP_UPDATE"
+        const val NOTIF_ID_GROUP_SUMMARY = 9000
         const val NOTIF_ID_SERVICE = 9001
+        const val NOTIF_ID_UPDATE_READY = 88888
         const val EXTRA_TITLE = "title"
         const val EXTRA_BODY = "body"
+
+        @Volatile
+        var onNativeBackgroundTick: ((String) -> Unit)? = null
 
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -277,6 +305,19 @@ class BuildMonitorService : Service() {
             val size = 128
             val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
+
+            // Crisp dark circular backing so the corner status badge pops cleanly over the app icon
+            val haloFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF0F172A.toInt()
+                style = Paint.Style.FILL
+            }
+            val haloBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF475569.toInt()
+                style = Paint.Style.STROKE
+                strokeWidth = 5f
+            }
+            canvas.drawCircle(64f, 64f, 60f, haloFillPaint)
+            canvas.drawCircle(64f, 64f, 58f, haloBorderPaint)
 
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = statusColor(status)
@@ -352,7 +393,13 @@ class BuildMonitorService : Service() {
             progress: Int = -1
         ): RemoteViews {
             return RemoteViews(context.packageName, R.layout.notif_build_status).apply {
-                setImageViewBitmap(R.id.notif_status_icon, createStatusBadgeBitmap(status))
+                setImageViewResource(R.id.notif_app_icon, R.drawable.ic_notif_app_icon)
+                if (status == "idle") {
+                    setViewVisibility(R.id.notif_status_icon, View.GONE)
+                } else {
+                    setViewVisibility(R.id.notif_status_icon, View.VISIBLE)
+                    setImageViewBitmap(R.id.notif_status_icon, createStatusBadgeBitmap(status))
+                }
                 setTextViewText(R.id.notif_title, title)
                 setTextViewText(R.id.notif_body, body)
                 if (status == "building" && progress in 0..100) {
@@ -365,9 +412,69 @@ class BuildMonitorService : Service() {
         }
     }
 
+    private val heartbeatHandler = Handler(Looper.getMainLooper())
+    private var downloadObserver: FileObserver? = null
+    private var lastObserverEmitMs: Long = 0L
+
+    private val heartbeatRunnable = object : Runnable {
+        override fun run() {
+            try {
+                onNativeBackgroundTick?.invoke("heartbeat")
+            } catch (_: Exception) {}
+            heartbeatHandler.postDelayed(this, 15_000L)
+        }
+    }
+
+    private fun startDownloadFileObserver() {
+        stopDownloadFileObserver()
+        try {
+            val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (dlDir != null && dlDir.exists()) {
+                val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.CREATE
+                @Suppress("DEPRECATION")
+                val observer = object : FileObserver(dlDir.absolutePath, mask) {
+                    override fun onEvent(event: Int, path: String?) {
+                        handleObservedFile(path)
+                    }
+                }
+                observer.startWatching()
+                downloadObserver = observer
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun handleObservedFile(path: String?) {
+        if (path == null) return
+        if (!path.lowercase().endsWith(".zip")) return
+        val now = System.currentTimeMillis()
+        if (now - lastObserverEmitMs < 600L) return
+        lastObserverEmitMs = now
+        heartbeatHandler.postDelayed({
+            try {
+                onNativeBackgroundTick?.invoke("file_event")
+            } catch (_: Exception) {}
+        }, 450L)
+    }
+
+    private fun stopDownloadFileObserver() {
+        try {
+            downloadObserver?.stopWatching()
+        } catch (_: Exception) {}
+        downloadObserver = null
+    }
+
     override fun onCreate() {
         super.onCreate()
         ensureChannels(this)
+        startDownloadFileObserver()
+        heartbeatHandler.removeCallbacks(heartbeatRunnable)
+        heartbeatHandler.postDelayed(heartbeatRunnable, 15_000L)
+    }
+
+    override fun onDestroy() {
+        heartbeatHandler.removeCallbacks(heartbeatRunnable)
+        stopDownloadFileObserver()
+        super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -386,7 +493,7 @@ class BuildMonitorService : Service() {
         }
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, pendingFlags)
 
-        val customViews = buildCustomRemoteViews(this, title, body, "building")
+        val customViews = buildCustomRemoteViews(this, title, body, "idle")
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_MONITOR)
             .setContentTitle(title)
             .setContentText(body)
@@ -394,6 +501,8 @@ class BuildMonitorService : Service() {
             .setColor(statusColor("building"))
             .setCustomContentView(customViews)
             .setCustomBigContentView(customViews)
+            .setGroup(GROUP_KEY_WATCHER)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(pendingIntent)
@@ -421,6 +530,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -437,12 +547,21 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private val activeAlertSummaries = LinkedHashMap<Int, Triple<String, String, String>>()
+    }
+
     private val channelName = "com.dnt.github_push_dnt/native"
     private val notifReqCode = 20261
     private var methodChannel: MethodChannel? = null
     private var pendingOpenTab: String? = null
 
     private fun captureOpenTab(intent: Intent?) {
+        val apkPath = intent?.getStringExtra("install_apk_path")
+        if (!apkPath.isNullOrEmpty()) {
+            intent.removeExtra("install_apk_path")
+            installApkFile(apkPath)
+        }
         val tab = intent?.getStringExtra("open_tab")
         if (!tab.isNullOrEmpty()) {
             pendingOpenTab = tab
@@ -466,6 +585,13 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         methodChannel = ch
+        BuildMonitorService.onNativeBackgroundTick = { reason ->
+            runOnUiThread {
+                try {
+                    methodChannel?.invokeMethod("nativeBackgroundTick", reason)
+                } catch (_: Exception) {}
+            }
+        }
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
                 "consumePendingOpenTab" -> {
@@ -487,6 +613,13 @@ class MainActivity : FlutterActivity() {
                     val progress = call.argument<Int>("progress") ?: -1
                     val silentUpdate = call.argument<Boolean>("silentUpdate") ?: false
                     showAlertNotification(id, title, body, status, openTab, progress, silentUpdate)
+                    result.success(true)
+                }
+                "showUpdateReadyNotification" -> {
+                    val title = call.argument<String>("title") ?: "Đã tải xong bản cập nhật mới"
+                    val body = call.argument<String>("body") ?: "Chạm vào thông báo để cài đặt ngay."
+                    val apkPath = call.argument<String>("apkPath") ?: ""
+                    showUpdateReadyNotification(title, body, apkPath)
                     result.success(true)
                 }
                 "startMonitorService" -> {
@@ -777,14 +910,18 @@ class MainActivity : FlutterActivity() {
         }
         val pendingIntent = PendingIntent.getActivity(this, id, openIntent, pendingFlags)
 
+        val appIconBitmap = BitmapFactory.decodeResource(resources, R.drawable.ic_notif_app_icon)
         val customViews = BuildMonitorService.buildCustomRemoteViews(this, title, body, status, progress)
         val builder = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
             .setSmallIcon(BuildMonitorService.statusSmallIcon(status))
+            .setLargeIcon(appIconBitmap)
             .setColor(BuildMonitorService.statusColor(status))
             .setContentTitle(title)
             .setContentText(body)
             .setCustomContentView(customViews)
             .setCustomBigContentView(customViews)
+            .setGroup(BuildMonitorService.GROUP_KEY_BUILDS)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -805,6 +942,164 @@ class MainActivity : FlutterActivity() {
             manager.cancel(id)
         }
         manager.notify(id, builder.build())
+        updateBuildGroupSummary(manager, id, title, body, status, appIconBitmap)
+    }
+
+    private fun updateBuildGroupSummary(
+        manager: NotificationManager,
+        latestId: Int,
+        latestTitle: String,
+        latestBody: String,
+        latestStatus: String,
+        appIconBitmap: android.graphics.Bitmap?
+    ) {
+        synchronized(activeAlertSummaries) {
+            activeAlertSummaries[latestId] = Triple(latestTitle, latestBody, latestStatus)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val liveIds = manager.activeNotifications
+                    .map { it.id }
+                    .filter {
+                        it != BuildMonitorService.NOTIF_ID_GROUP_SUMMARY &&
+                            it != BuildMonitorService.NOTIF_ID_SERVICE &&
+                            it != BuildMonitorService.NOTIF_ID_UPDATE_READY
+                    }
+                    .toSet()
+                val staleKeys = activeAlertSummaries.keys.filter { it !in liveIds && it != latestId }
+                staleKeys.forEach { activeAlertSummaries.remove(it) }
+            }
+
+            val watcherAlive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                manager.activeNotifications.any { it.id == BuildMonitorService.NOTIF_ID_SERVICE }
+            } else {
+                false
+            }
+            val totalInGroup = activeAlertSummaries.size + (if (watcherAlive) 1 else 0)
+            if (totalInGroup < 2) {
+                manager.cancel(BuildMonitorService.NOTIF_ID_GROUP_SUMMARY)
+                return
+            }
+
+            var buildingCount = 0
+            var successCount = 0
+            var errorCount = 0
+            val inbox = NotificationCompat.InboxStyle()
+            val entries = activeAlertSummaries.values.toList().reversed()
+            for ((_, _, st) in entries) {
+                when (st) {
+                    "building" -> buildingCount++
+                    "error" -> errorCount++
+                    else -> successCount++
+                }
+            }
+            for ((t, b, st) in entries.take(6)) {
+                val prefix = when (st) {
+                    "building" -> "⏳"
+                    "error" -> "❌"
+                    else -> "✅"
+                }
+                inbox.addLine("$prefix $t • $b")
+            }
+
+            val parts = mutableListOf<String>()
+            if (buildingCount > 0) parts.add("$buildingCount đang build")
+            if (successCount > 0) parts.add("$successCount hoàn thành")
+            if (errorCount > 0) parts.add("$errorCount bị lỗi")
+            val summaryText = parts.joinToString(" • ")
+
+            inbox.setBigContentTitle("GitHub Push - DNT")
+            inbox.setSummaryText(summaryText)
+
+            val summaryIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_tab", "projects")
+            }
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val summaryPendingIntent = PendingIntent.getActivity(
+                this,
+                BuildMonitorService.NOTIF_ID_GROUP_SUMMARY,
+                summaryIntent,
+                pendingFlags
+            )
+
+            val summaryStatus = when {
+                buildingCount > 0 -> "building"
+                errorCount > 0 -> "error"
+                else -> "success"
+            }
+
+            val summaryNotif = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
+                .setSmallIcon(BuildMonitorService.statusSmallIcon(summaryStatus))
+                .setLargeIcon(appIconBitmap)
+                .setColor(BuildMonitorService.statusColor(summaryStatus))
+                .setContentTitle("GitHub Push - DNT")
+                .setContentText(summaryText)
+                .setStyle(inbox)
+                .setGroup(BuildMonitorService.GROUP_KEY_BUILDS)
+                .setGroupSummary(true)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setAutoCancel(true)
+                .setContentIntent(summaryPendingIntent)
+                .build()
+
+            manager.notify(BuildMonitorService.NOTIF_ID_GROUP_SUMMARY, summaryNotif)
+        }
+    }
+
+    private fun showUpdateReadyNotification(
+        title: String,
+        body: String,
+        apkPath: String
+    ) {
+        BuildMonitorService.ensureChannels(this)
+        val installTapIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra("install_apk_path", apkPath)
+            putExtra("open_tab", "settings")
+        }
+        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            BuildMonitorService.NOTIF_ID_UPDATE_READY,
+            installTapIntent,
+            pendingFlags
+        )
+
+        val appIconBitmap = BitmapFactory.decodeResource(resources, R.drawable.ic_notif_app_icon)
+        val customViews = BuildMonitorService.buildCustomRemoteViews(this, title, body, "success", -1)
+        val notif = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
+            .setSmallIcon(BuildMonitorService.statusSmallIcon("success"))
+            .setLargeIcon(appIconBitmap)
+            .setColor(BuildMonitorService.statusColor("success"))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setCustomContentView(customViews)
+            .setCustomBigContentView(customViews)
+            .setGroup(BuildMonitorService.GROUP_KEY_UPDATE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .addAction(0, "Cài đặt ngay", pendingIntent)
+            .build()
+
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(BuildMonitorService.NOTIF_ID_UPDATE_READY)
+        manager.notify(BuildMonitorService.NOTIF_ID_UPDATE_READY, notif)
     }
 
     private fun installApkFile(filePath: String): Boolean {
@@ -870,7 +1165,7 @@ def setup_icons():
         "mipmap-xxxhdpi": 192,
     }
     try:
-        from PIL import Image
+        from PIL import Image, ImageDraw
         base = Image.open(icon_src).convert("RGBA")
         for folder, px in sizes.items():
             out_dir = os.path.join(RES_DIR, folder)
@@ -878,14 +1173,29 @@ def setup_icons():
             resized = base.resize((px, px), Image.LANCZOS)
             resized.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
             resized.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
-        print("Generated resized mipmap launcher icons from assets/icon.png")
+
+        # Rounded-square app icon drawable for notifications (matches HyperOS squircle look)
+        notif_dir = os.path.join(RES_DIR, "drawable-xxhdpi")
+        os.makedirs(notif_dir, exist_ok=True)
+        notif_px = 144
+        notif_img = base.resize((notif_px, notif_px), Image.LANCZOS)
+        mask = Image.new("L", (notif_px, notif_px), 0)
+        draw = ImageDraw.Draw(mask)
+        draw.rounded_rectangle([0, 0, notif_px - 1, notif_px - 1], radius=int(notif_px * 0.24), fill=255)
+        notif_rounded = Image.new("RGBA", (notif_px, notif_px), (0, 0, 0, 0))
+        notif_rounded.paste(notif_img, (0, 0), mask)
+        notif_rounded.save(os.path.join(notif_dir, "ic_notif_app_icon.png"), "PNG")
+        print("Generated resized mipmap launcher icons + rounded ic_notif_app_icon.png")
     except ImportError:
         for folder in sizes:
             out_dir = os.path.join(RES_DIR, folder)
             os.makedirs(out_dir, exist_ok=True)
             shutil.copyfile(icon_src, os.path.join(out_dir, "ic_launcher.png"))
             shutil.copyfile(icon_src, os.path.join(out_dir, "ic_launcher_round.png"))
-        print("Copied assets/icon.png directly into all mipmap folders (Pillow fallback)")
+        notif_dir = os.path.join(RES_DIR, "drawable-xxhdpi")
+        os.makedirs(notif_dir, exist_ok=True)
+        shutil.copyfile(icon_src, os.path.join(notif_dir, "ic_notif_app_icon.png"))
+        print("Copied assets/icon.png into mipmaps & drawable-xxhdpi/ic_notif_app_icon.png (Pillow fallback)")
 
 
 

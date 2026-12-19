@@ -4,6 +4,7 @@ class NativeBridgeService {
   static const MethodChannel _channel = MethodChannel('com.dnt.github_push_dnt/native');
 
   void Function(String tab)? onOpenTab;
+  void Function(String reason)? onNativeBackgroundTick;
 
   NativeBridgeService() {
     _channel.setMethodCallHandler((call) async {
@@ -12,6 +13,9 @@ class NativeBridgeService {
         if (tab.isNotEmpty) {
           onOpenTab?.call(tab);
         }
+      } else if (call.method == 'nativeBackgroundTick') {
+        final reason = call.arguments?.toString() ?? 'heartbeat';
+        onNativeBackgroundTick?.call(reason);
       }
       return null;
     });
@@ -101,6 +105,20 @@ class NativeBridgeService {
   Future<void> stopMonitorService() async {
     try {
       await _channel.invokeMethod('stopMonitorService');
+    } catch (_) {}
+  }
+
+  Future<void> showUpdateReadyNotification({
+    required String title,
+    required String body,
+    required String apkPath,
+  }) async {
+    try {
+      await _channel.invokeMethod('showUpdateReadyNotification', {
+        'title': title,
+        'body': body,
+        'apkPath': apkPath,
+      });
     } catch (_) {}
   }
 

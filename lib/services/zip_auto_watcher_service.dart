@@ -737,6 +737,12 @@ class ZipAutoWatcherService extends ChangeNotifier {
     }
 
     try {
+      if (_repos.isEmpty && api.hasToken) {
+        try {
+          _repos = await api.listRepos();
+        } catch (_) {}
+      }
+
       final dir = Directory(watchFolder);
       if (!dir.existsSync()) {
         if (manual) lastScanStatus = 'Không tìm thấy thư mục $watchFolder.';
@@ -796,6 +802,9 @@ class ZipAutoWatcherService extends ChangeNotifier {
       if (manual) lastScanStatus = 'Lỗi quét thư mục: $e';
     } finally {
       isScanning = false;
+      if (enabled && monitor.activeRunningCount == 0) {
+        ensureForegroundWatcherRunning();
+      }
       notifyListeners();
     }
   }
@@ -875,6 +884,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
         _processed.add(sig);
         await storage.addProcessedZipSignature(sig);
         return false;
+      }
+
+      if (!manual && enabled) {
+        await nativeBridge.startMonitorService(
+          title: 'Phát hiện ZIP mới',
+          body: 'Đang kiểm tra $zipName...',
+        );
       }
 
       final detectedVersion = _extractVersionFromFiles(mapped, zipName);
@@ -1072,6 +1088,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
     item.isPushing = true;
     notifyListeners();
+
+    if (enabled) {
+      await nativeBridge.startMonitorService(
+        title: 'Đang đẩy ${targetRepo.name}',
+        body: 'Đang tải ${item.changedCount} tệp lên GitHub...',
+      );
+    }
 
     try {
       final verTag = item.detectedVersion != null ? 'v${item.detectedVersion} ' : '';

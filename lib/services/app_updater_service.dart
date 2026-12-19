@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../core/app_version.dart';
@@ -20,6 +21,8 @@ class AppUpdaterService extends ChangeNotifier {
   ReleaseInfo? availableRelease;
   String? downloadedApkPath;
   String? statusMessage;
+  Timer? _periodicCheckTimer;
+  DateTime? _lastCheckAt;
 
   AppUpdaterService({
     required this.api,
@@ -38,8 +41,36 @@ class AppUpdaterService extends ChangeNotifier {
     autoDownloadEnabled = await storage.getAutoDownloadUpdate();
     updateRepo = await storage.getUpdateRepo(AppVersion.defaultUpdateRepo);
     notifyListeners();
+    _periodicCheckTimer?.cancel();
+    _periodicCheckTimer = Timer.periodic(const Duration(minutes: 10), (_) {
+      checkForUpdate(silent: true);
+    });
     // Silent check on startup
     await checkForUpdate(silent: true);
+  }
+
+  Future<void> checkForUpdateIfStale(Duration minInterval) async {
+    if (isChecking || isDownloading || hasReadyUpdate) return;
+    final last = _lastCheckAt;
+    if (last != null && DateTime.now().difference(last) < minInterval) return;
+    await checkForUpdate(silent: true);
+  }
+
+  void schedulePostBuildCheck() {
+    Future.delayed(const Duration(seconds: 4), () async {
+      await checkForUpdate(silent: true);
+      if (!hasUpdateAvailable && !isDownloading) {
+        Future.delayed(const Duration(seconds: 14), () {
+          checkForUpdate(silent: true);
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _periodicCheckTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> setAutoDownload(bool enabled) async {
@@ -65,6 +96,7 @@ class AppUpdaterService extends ChangeNotifier {
     if (parts.length != 2) return;
 
     isChecking = true;
+    _lastCheckAt = DateTime.now();
     if (!silent) statusMessage = 'Đang kiểm tra phiên bản mới...';
     notifyListeners();
 
@@ -117,11 +149,10 @@ class AppUpdaterService extends ChangeNotifier {
       );
       downloadedApkPath = path;
       statusMessage = 'Bản ${availableRelease!.tagName} đã sẵn sàng cài đặt.';
-      await nativeBridge.showAlertNotification(
-        id: 88888,
+      await nativeBridge.showUpdateReadyNotification(
         title: 'Đã tải xong bản cập nhật ${availableRelease!.tagName}',
-        body: 'Mở GitHub Push - DNT và chạm "Cập nhật" để cài đặt ngay.',
-        isError: false,
+        body: 'Chạm vào thông báo này để cài đặt ngay.',
+        apkPath: path,
       );
     } catch (_) {
       if (!silent) {

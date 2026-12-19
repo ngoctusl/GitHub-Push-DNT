@@ -59,9 +59,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     _monitor.isBackgroundWatcherActive = () => _zipWatcher.enabled && _zipWatcher.hasPermission;
     _monitor.onRestoreIdleWatcherNotification = () => _zipWatcher.ensureForegroundWatcherRunning();
+    _monitor.onRepoBuildSuccess = (repoFullName) {
+      if (repoFullName.toLowerCase() == _updater.updateRepo.toLowerCase()) {
+        _updater.schedulePostBuildCheck();
+      }
+    };
     _nativeBridge.onOpenTab = (tab) {
       if (tab == 'projects' && mounted) {
         setState(() => _tabIndex = 1);
+      }
+    };
+    _nativeBridge.onNativeBackgroundTick = (reason) {
+      if (!_api.hasToken) return;
+      if (_zipWatcher.enabled) {
+        _zipWatcher.scanNow(manual: false);
+      }
+      if (reason == 'heartbeat') {
+        if (_monitor.activeRunningCount > 0) {
+          _monitor.refreshAll();
+        }
+        _updater.checkForUpdateIfStale(const Duration(minutes: 10));
       }
     };
     _bootstrap();
@@ -69,8 +86,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _zipWatcher.enabled && _api.hasToken) {
-      _zipWatcher.scanNow(manual: false);
+    if (state == AppLifecycleState.resumed && _api.hasToken) {
+      if (_zipWatcher.enabled) {
+        _zipWatcher.scanNow(manual: false);
+      }
+      _updater.checkForUpdateIfStale(const Duration(minutes: 2));
     }
   }
 

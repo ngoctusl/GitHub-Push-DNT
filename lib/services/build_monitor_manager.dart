@@ -41,6 +41,7 @@ class BuildMonitorManager extends ChangeNotifier {
   int _pollSeconds = 15;
   bool Function()? isBackgroundWatcherActive;
   Future<void> Function()? onRestoreIdleWatcherNotification;
+  void Function(String repoFullName)? onRepoBuildSuccess;
 
   BuildMonitorManager({
     required this.api,
@@ -385,6 +386,7 @@ class BuildMonitorManager extends ChangeNotifier {
               isError: false,
               openTab: 'projects',
             );
+            onRepoBuildSuccess?.call(fullName);
           } else if (latest.isFailure) {
             _lastPushedFilesByRepo.remove(fullName);
             final report = await fetchFailedRunReport(latest);
