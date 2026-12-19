@@ -1,0 +1,74 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Set up Python & Pillow
+        run: |
+          python3 -m pip install --quiet pillow || true
+
+      - name: Generate Android platform skeleton
+        run: |
+          flutter create . --org com.dnt --project-name github_push_dnt --platforms android
+
+      - name: Configure Android native files & signing
+        run: |
+          python3 scripts/configure_platforms.py
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Analyze Dart code
+        run: flutter analyze --no-fatal-infos || true
+
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Extract version & prepare release asset
+        id: meta
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          APK_NAME="GitHub-Push-DNT-v${VERSION}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$APK_NAME"
+          echo "apk_name=$APK_NAME" >> $GITHUB_OUTPUT
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: GitHub Push - DNT v${{ steps.meta.outputs.version }}
+          body: |
+            Phiên bản **v${{ steps.meta.outputs.version }}** của **GitHub Push - DNT**.
+            - Đẩy gói ZIP hoặc file lẻ lên GitHub ngay trên điện thoại.
+            - Tự động theo dõi GitHub Actions & thông báo Release thành công/thất bại.
+            - Hỗ trợ trích xuất & copy nhanh mã lỗi chuẩn để dán cho AI sửa phiên bản.
+          files: ${{ steps.meta.outputs.apk_name }}
+          generate_release_notes: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,19 @@
+# Flutter / Dart / Build artifacts
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+android/
+ios/
+linux/
+macos/
+windows/
+web/
+*.iml
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

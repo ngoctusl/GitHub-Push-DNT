@@ -1,0 +1,140 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import '../core/app_version.dart';
+import '../core/models.dart';
+import 'github_api_service.dart';
+import 'native_bridge_service.dart';
+import 'storage_service.dart';
+
+class AppUpdaterService extends ChangeNotifier {
+  final GitHubApiService api;
+  final StorageService storage;
+  final NativeBridgeService nativeBridge;
+
+  bool autoDownloadEnabled = true;
+  String updateRepo = AppVersion.defaultUpdateRepo;
+  bool isChecking = false;
+  bool isDownloading = false;
+  double downloadProgress = 0;
+
+  ReleaseInfo? availableRelease;
+  String? downloadedApkPath;
+  String? statusMessage;
+
+  AppUpdaterService({
+    required this.api,
+    required this.storage,
+    required this.nativeBridge,
+  });
+
+  bool get hasReadyUpdate =>
+      availableRelease != null &&
+      downloadedApkPath != null &&
+      File(downloadedApkPath!).existsSync();
+
+  bool get hasUpdateAvailable => availableRelease != null;
+
+  Future<void> init() async {
+    autoDownloadEnabled = await storage.getAutoDownloadUpdate();
+    updateRepo = await storage.getUpdateRepo(AppVersion.defaultUpdateRepo);
+    notifyListeners();
+    // Silent check on startup
+    await checkForUpdate(silent: true);
+  }
+
+  Future<void> setAutoDownload(bool enabled) async {
+    autoDownloadEnabled = enabled;
+    await storage.setAutoDownloadUpdate(enabled);
+    notifyListeners();
+    if (enabled && availableRelease != null && !hasReadyUpdate) {
+      await downloadLatestApk(silent: true);
+    }
+  }
+
+  Future<void> setUpdateRepo(String repo) async {
+    final cleaned = repo.trim();
+    if (cleaned.isEmpty || !cleaned.contains('/')) return;
+    updateRepo = cleaned;
+    await storage.setUpdateRepo(cleaned);
+    notifyListeners();
+  }
+
+  Future<void> checkForUpdate({bool silent = false}) async {
+    if (isChecking) return;
+    final parts = updateRepo.split('/');
+    if (parts.length != 2) return;
+
+    isChecking = true;
+    if (!silent) statusMessage = 'Đang kiểm tra phiên bản mới...';
+    notifyListeners();
+
+    try {
+      final rel = await api.getLatestRelease(parts[0], parts[1]);
+      if (rel != null &&
+          rel.apkAsset != null &&
+          AppVersion.isNewer(rel.tagName, AppVersion.version)) {
+        availableRelease = rel;
+        statusMessage = 'Có phiên bản mới ${rel.tagName}';
+        notifyListeners();
+        if (autoDownloadEnabled) {
+          await downloadLatestApk(silent: silent);
+        }
+      } else {
+        availableRelease = null;
+        if (!silent) {
+          statusMessage = 'Bạn đang dùng phiên bản mới nhất (v${AppVersion.version}).';
+        }
+      }
+    } catch (_) {
+      if (!silent) {
+        statusMessage = 'Chưa tìm thấy bản phát hành mới.';
+      }
+    } finally {
+      isChecking = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> downloadLatestApk({bool silent = false}) async {
+    final asset = availableRelease?.apkAsset;
+    if (asset == null || isDownloading) return;
+
+    isDownloading = true;
+    downloadProgress = 0;
+    statusMessage = 'Đang tải bản cập nhật ${availableRelease!.tagName}...';
+    notifyListeners();
+
+    try {
+      final path = await api.downloadFileToCache(
+        url: asset.downloadUrl,
+        fileName: asset.name,
+        onProgress: (received, total) {
+          if (total > 0) {
+            downloadProgress = received / total;
+            notifyListeners();
+          }
+        },
+      );
+      downloadedApkPath = path;
+      statusMessage = 'Bản ${availableRelease!.tagName} đã sẵn sàng cài đặt.';
+      await nativeBridge.showAlertNotification(
+        id: 88888,
+        title: 'Đã tải xong bản cập nhật ${availableRelease!.tagName}',
+        body: 'Mở GitHub Push - DNT và chạm "Cập nhật" để cài đặt ngay.',
+        isError: false,
+      );
+    } catch (_) {
+      if (!silent) {
+        statusMessage = 'Tải bản cập nhật thất bại, hãy thử lại.';
+      }
+    } finally {
+      isDownloading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> installDownloadedUpdate() async {
+    if (downloadedApkPath == null) return false;
+    return nativeBridge.installApk(downloadedApkPath!);
+  }
+}

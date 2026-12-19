@@ -1,0 +1,622 @@
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../core/app_version.dart';
+import '../core/models.dart';
+import '../services/app_updater_service.dart';
+import '../services/build_monitor_manager.dart';
+import '../services/native_bridge_service.dart';
+import '../services/zip_auto_watcher_service.dart';
+
+class SettingsScreen extends StatefulWidget {
+  final GitHubUser? currentUser;
+  final String currentToken;
+  final List<GitHubRepo> repos;
+  final BuildMonitorManager monitor;
+  final AppUpdaterService updater;
+  final ZipAutoWatcherService zipWatcher;
+  final NativeBridgeService nativeBridge;
+  final Future<void> Function(String token) onSaveToken;
+  final Future<void> Function() onLogout;
+
+  const SettingsScreen({
+    super.key,
+    required this.currentUser,
+    required this.currentToken,
+    required this.repos,
+    required this.monitor,
+    required this.updater,
+    required this.zipWatcher,
+    required this.nativeBridge,
+    required this.onSaveToken,
+    required this.onLogout,
+  });
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObserver {
+  static const String _githubNewTokenUrl =
+      'https://github.com/settings/tokens/new?description=GitHub-Push-DNT&scopes=repo,workflow';
+
+  late final TextEditingController _tokenCtrl;
+  bool _obscureToken = true;
+  bool _savingToken = false;
+  bool _waitingForBrowserToken = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _tokenCtrl = TextEditingController(text: widget.currentToken);
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.currentToken != widget.currentToken && _tokenCtrl.text != widget.currentToken) {
+      _tokenCtrl.text = widget.currentToken;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _tokenCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.zipWatcher.refreshPermission();
+      if (_waitingForBrowserToken && !_savingToken) {
+        _tryAutoConnectFromClipboard();
+      }
+    }
+  }
+
+  bool _looksLikeGitHubToken(String text) {
+    final t = text.trim();
+    return t.startsWith('ghp_') || t.startsWith('github_pat_') || t.startsWith('gho_');
+  }
+
+  Future<void> _openGitHubLoginForToken() async {
+    setState(() => _waitingForBrowserToken = true);
+    final opened = await widget.nativeBridge.openExternalUrl(_githubNewTokenUrl);
+    if (!opened && mounted) {
+      setState(() => _waitingForBrowserToken = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Không mở được trình duyệt trên máy.'),
+          backgroundColor: Color(0xFFB91C1C),
+        ),
+      );
+    }
+  }
+
+  Future<void> _tryAutoConnectFromClipboard({bool manualTrigger = false}) async {
+    try {
+      final clip = await Clipboard.getData(Clipboard.kTextPlain);
+      final raw = (clip?.text ?? '').trim();
+      if (_looksLikeGitHubToken(raw)) {
+        if (!mounted) return;
+        setState(() {
+          _waitingForBrowserToken = false;
+          _tokenCtrl.text = raw;
+        });
+        await _submitToken(autoDetected: true);
+      } else if (manualTrigger && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Bộ nhớ tạm chưa có mã GitHub (bắt đầu bằng ghp_...).'),
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _submitToken({bool autoDetected = false}) async {
+    final token = _tokenCtrl.text.trim();
+    if (token.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Vui lòng dán GitHub Personal Access Token.')),
+      );
+      return;
+    }
+    setState(() => _savingToken = true);
+    try {
+      await widget.onSaveToken(token);
+      if (!mounted) return;
+      setState(() => _waitingForBrowserToken = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            autoDetected
+                ? 'Đã tự động nhận mã từ GitHub và kết nối thành công!'
+                : 'Kết nối GitHub thành công!',
+          ),
+          backgroundColor: const Color(0xFF15803D),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Mã không hợp lệ hoặc mất mạng: $e'),
+          backgroundColor: const Color(0xFFB91C1C),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _savingToken = false);
+    }
+  }
+
+  Future<void> _pickWatchFolder() async {
+    final selectedDir = await FilePicker.platform.getDirectoryPath();
+    if (selectedDir != null && selectedDir.isNotEmpty) {
+      await widget.zipWatcher.setWatchFolder(selectedDir);
+    }
+  }
+
+  Future<void> _runManualOldZipCleanup() async {
+    final res = await widget.zipWatcher.cleanupOldZips();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          res.deletedCount > 0
+              ? 'Đã xóa ${res.deletedCount} bản ZIP cũ, giữ lại bản mới nhất của từng dự án.'
+              : 'Không có bản ZIP cũ hơn nào cần xóa.',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        // GitHub Account & 1-Tap Login Token Card
+        Card(
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: Theme.of(context).dividerColor),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.key_outlined),
+                    SizedBox(width: 8),
+                    Text(
+                      'Kết nối tài khoản GitHub',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+                  ],
+                ),
+                if (widget.currentUser != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF15803D).withAlpha(24),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.verified_user, color: Color(0xFF15803D)),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                widget.currentUser!.name,
+                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                              Text(
+                                '@${widget.currentUser!.login}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: widget.onLogout,
+                          child: const Text('Đăng xuất'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _savingToken ? null : _openGitHubLoginForToken,
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      backgroundColor: const Color(0xFF1E3A8A),
+                    ),
+                    icon: const Icon(Icons.login),
+                    label: Text(
+                      widget.currentUser == null
+                          ? 'Đăng nhập GitHub lấy mã nhanh'
+                          : 'Lấy mã GitHub mới',
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(90),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    _waitingForBrowserToken
+                        ? 'Đang chờ bạn copy mã trên GitHub...\n1. Đăng nhập GitHub trên trình duyệt.\n2. Kéo xuống cuối bấm "Generate token" rồi bấm Copy.\n3. Quay lại app này -> tự động kết nối!'
+                        : 'Cách nhanh nhất: Bấm nút xanh ở trên -> trình duyệt mở sẵn trang tích đủ quyền (repo + workflow) -> bấm Generate token -> Copy -> quay lại app sẽ tự dán và đăng nhập.',
+                    style: const TextStyle(fontSize: 12, height: 1.4),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _tokenCtrl,
+                  obscureText: _obscureToken,
+                  decoration: InputDecoration(
+                    labelText: 'Mã kết nối GitHub (ghp_...)',
+                    hintText: 'Tự động điền sau khi copy hoặc dán thủ công',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(_obscureToken ? Icons.visibility : Icons.visibility_off),
+                      onPressed: () => setState(() => _obscureToken = !_obscureToken),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _savingToken
+                          ? null
+                          : () => _tryAutoConnectFromClipboard(manualTrigger: true),
+                      icon: const Icon(Icons.content_paste_go, size: 18),
+                      label: const Text('Dán & Kết nối'),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _savingToken ? null : () => _submitToken(),
+                        icon: _savingToken
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.save_outlined),
+                        label: Text(_savingToken ? 'Đang kiểm tra...' : 'Lưu mã'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Auto-Detect, Auto-Push & ZIP Cleanup Card
+        AnimatedBuilder(
+          animation: widget.zipWatcher,
+          builder: (context, _) {
+            final w = widget.zipWatcher;
+            return Card(
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: Theme.of(context).dividerColor),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.radar, color: Color(0xFF1D4ED8)),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Tự phát hiện, Đẩy & Dọn file ZIP',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Tự canh thư mục khi tải ZIP mới'),
+                      subtitle: Text(
+                        w.hasPermission
+                            ? 'Tự nhận diện đúng Repo và kiểm tra phiên bản mới'
+                            : 'Cần cấp quyền "Quản lý tất cả tệp" để quét thư mục Download',
+                      ),
+                      value: w.enabled,
+                      onChanged: (v) async {
+                        final ok = await w.setEnabled(v);
+                        if (!ok && mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Hãy bật quyền truy cập tệp trong Cài đặt rồi gạt lại công tắc.'),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Chế độ xử lý khi phát hiện bản ZIP mới:',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    const SizedBox(height: 8),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment<String>(
+                          value: 'ask',
+                          icon: Icon(Icons.touch_app_outlined, size: 18),
+                          label: Text('Hỏi trước'),
+                        ),
+                        ButtonSegment<String>(
+                          value: 'auto',
+                          icon: Icon(Icons.bolt, size: 18),
+                          label: Text('Tự đẩy ngay'),
+                        ),
+                      ],
+                      selected: <String>{w.mode},
+                      onSelectionChanged: (set) {
+                        if (set.isNotEmpty) w.setMode(set.first);
+                      },
+                    ),
+                    const Divider(height: 22),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Xóa file ZIP sau khi giải nén & đẩy xong'),
+                      subtitle: const Text('Tự xóa file ZIP vừa đẩy lên GitHub thành công'),
+                      value: w.deleteZipAfterPush,
+                      onChanged: (v) => w.setDeleteZipAfterPush(v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Chỉ giữ bản cập nhật mới nhất, xóa bản cũ hơn'),
+                      subtitle: const Text('Tự động giữ lại 1 bản ZIP mới nhất của mỗi dự án'),
+                      value: w.keepLatestZipOnly,
+                      onChanged: (v) => w.setKeepLatestZipOnly(v),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Thư mục canh: ${w.watchFolder}',
+                            style: const TextStyle(fontSize: 12),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _pickWatchFolder,
+                          child: const Text('Đổi'),
+                        ),
+                      ],
+                    ),
+                    if (w.lastScanStatus != null) ...[
+                      Text(w.lastScanStatus!, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                      const SizedBox(height: 6),
+                    ],
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: w.isScanning ? null : () => w.scanNow(manual: true),
+                          icon: const Icon(Icons.search, size: 18),
+                          label: Text(w.isScanning ? 'Đang quét...' : 'Quét ZIP mới'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _runManualOldZipCleanup,
+                          icon: const Icon(Icons.cleaning_services_outlined, size: 18),
+                          label: const Text('Dọn bản ZIP cũ ngay'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+
+        // Build Notification & Polling Settings
+        AnimatedBuilder(
+          animation: widget.monitor,
+          builder: (context, _) {
+            return Card(
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: Theme.of(context).dividerColor),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.notifications_outlined),
+                        SizedBox(width: 8),
+                        Text(
+                          'Theo dõi Release & Thông báo',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        const Expanded(child: Text('Tần suất kiểm tra trạng thái build')),
+                        DropdownButton<int>(
+                          value: widget.monitor.pollSeconds,
+                          items: const [
+                            DropdownMenuItem(value: 10, child: Text('10 giây')),
+                            DropdownMenuItem(value: 15, child: Text('15 giây')),
+                            DropdownMenuItem(value: 30, child: Text('30 giây')),
+                            DropdownMenuItem(value: 60, child: Text('60 giây')),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) widget.monitor.setPollSeconds(v);
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        await widget.nativeBridge.requestNotificationPermission();
+                        await widget.nativeBridge.showAlertNotification(
+                          id: 77777,
+                          title: 'Kiểm tra thông báo GitHub Push - DNT',
+                          body: 'Hệ thống thông báo Release & Lỗi Build đang hoạt động tốt.',
+                          isError: false,
+                        );
+                      },
+                      icon: const Icon(Icons.notification_add_outlined),
+                      label: const Text('Gửi thông báo thử nghiệm'),
+                    ),
+                    if (widget.monitor.watchedRepos.isNotEmpty) ...[
+                      const Divider(height: 22),
+                      const Text(
+                        'Các dự án đang bật theo dõi:',
+                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                      ),
+                      const SizedBox(height: 6),
+                      for (final fullName in widget.monitor.watchedRepos)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.visibility, size: 18),
+                          title: Text(fullName, style: const TextStyle(fontSize: 13)),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () => widget.monitor.unwatchRepo(fullName),
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+
+        // In-App Auto Update Card (Zero raw URLs shown per user preference)
+        AnimatedBuilder(
+          animation: widget.updater,
+          builder: (context, _) {
+            return Card(
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: Theme.of(context).dividerColor),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.system_update_outlined),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Cập nhật ứng dụng',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                          ),
+                        ),
+                        Text(
+                          'v${AppVersion.version}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Tự động tải nền bản cập nhật mới'),
+                      subtitle: const Text('Tải sẵn bản mới nhất và báo để bạn bấm Cập nhật'),
+                      value: widget.updater.autoDownloadEnabled,
+                      onChanged: (v) => widget.updater.setAutoDownload(v),
+                    ),
+                    if (widget.updater.isDownloading) ...[
+                      LinearProgressIndicator(
+                        value: widget.updater.downloadProgress > 0
+                            ? widget.updater.downloadProgress
+                            : null,
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    if (widget.updater.statusMessage != null) ...[
+                      Text(
+                        widget.updater.statusMessage!,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: widget.updater.isChecking
+                                ? null
+                                : () => widget.updater.checkForUpdate(silent: false),
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Kiểm tra cập nhật'),
+                          ),
+                        ),
+                        if (widget.updater.hasReadyUpdate) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: () => widget.updater.installDownloadedUpdate(),
+                              icon: const Icon(Icons.install_mobile),
+                              label: const Text('Cập nhật ngay'),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}

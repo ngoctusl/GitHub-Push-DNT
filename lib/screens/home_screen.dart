@@ -1,0 +1,529 @@
+import 'package:flutter/material.dart';
+import '../core/app_version.dart';
+import '../core/models.dart';
+import '../services/app_updater_service.dart';
+import '../services/build_monitor_manager.dart';
+import '../services/github_api_service.dart';
+import '../services/native_bridge_service.dart';
+import '../services/storage_service.dart';
+import '../services/zip_auto_watcher_service.dart';
+import 'builds_screen.dart';
+import 'push_screen.dart';
+import 'repo_browser_screen.dart';
+import 'settings_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final StorageService _storage = StorageService();
+  final NativeBridgeService _nativeBridge = NativeBridgeService();
+  late final GitHubApiService _api;
+  late final BuildMonitorManager _monitor;
+  late final AppUpdaterService _updater;
+  late final ZipAutoWatcherService _zipWatcher;
+
+  int _tabIndex = 0;
+  bool _initialized = false;
+  bool _loadingRepos = false;
+  String _token = '';
+  GitHubUser? _currentUser;
+  List<GitHubRepo> _repos = <GitHubRepo>[];
+  GitHubRepo? _selectedRepo;
+  List<String> _branches = <String>['main'];
+  String _selectedBranch = 'main';
+
+  @override
+  void initState() {
+    super.initState();
+    _api = GitHubApiService('');
+    _monitor = BuildMonitorManager(
+      api: _api,
+      storage: _storage,
+      nativeBridge: _nativeBridge,
+    );
+    _updater = AppUpdaterService(
+      api: _api,
+      storage: _storage,
+      nativeBridge: _nativeBridge,
+    );
+    _zipWatcher = ZipAutoWatcherService(
+      api: _api,
+      storage: _storage,
+      nativeBridge: _nativeBridge,
+      monitor: _monitor,
+    );
+    _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _zipWatcher.dispose();
+    _monitor.dispose();
+    _updater.dispose();
+    super.dispose();
+  }
+
+  Future<void> _bootstrap() async {
+    await _nativeBridge.requestNotificationPermission();
+    final savedToken = await _storage.getToken();
+    if (savedToken != null && savedToken.isNotEmpty) {
+      _token = savedToken;
+      _api.updateToken(savedToken);
+      await _loadUserAndRepos();
+      await _monitor.init();
+      await _zipWatcher.init();
+    } else {
+      _tabIndex = 3;
+      await _zipWatcher.init();
+    }
+    await _updater.init();
+    if (mounted) {
+      setState(() => _initialized = true);
+    }
+  }
+
+  Future<void> _loadUserAndRepos() async {
+    if (!_api.hasToken) return;
+    setState(() => _loadingRepos = true);
+    try {
+      final user = await _api.getCurrentUser();
+      final repos = await _api.listRepos();
+      final savedRepoName = await _storage.getSelectedRepo();
+
+      GitHubRepo? picked;
+      if (savedRepoName != null) {
+        for (final r in repos) {
+          if (r.fullName == savedRepoName) {
+            picked = r;
+            break;
+          }
+        }
+      }
+      picked ??= repos.isNotEmpty ? repos.first : null;
+
+      _zipWatcher.updateRepos(repos);
+
+      if (!mounted) return;
+      setState(() {
+        _currentUser = user;
+        _repos = repos;
+        _selectedRepo = picked;
+        _loadingRepos = false;
+      });
+      if (picked != null) {
+        await _loadBranchesFor(picked);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingRepos = false);
+    }
+  }
+
+  Future<void> _loadBranchesFor(GitHubRepo repo) async {
+    try {
+      final list = await _api.listBranches(repo.owner, repo.name);
+      if (!mounted) return;
+      final branches = list.isEmpty ? <String>[repo.defaultBranch] : list;
+      final activeBranch = branches.contains(repo.defaultBranch)
+          ? repo.defaultBranch
+          : branches.first;
+      setState(() {
+        _branches = branches;
+        _selectedBranch = activeBranch;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _branches = <String>[repo.defaultBranch];
+        _selectedBranch = repo.defaultBranch;
+      });
+    }
+  }
+
+  Future<void> _handleSaveToken(String token) async {
+    _api.updateToken(token);
+    final user = await _api.getCurrentUser();
+    await _storage.saveToken(token);
+    setState(() {
+      _token = token;
+      _currentUser = user;
+      _tabIndex = 0;
+    });
+    await _loadUserAndRepos();
+    await _monitor.init();
+    await _zipWatcher.init();
+  }
+
+  Future<void> _handleLogout() async {
+    await _storage.clearToken();
+    _api.updateToken('');
+    await _zipWatcher.setEnabled(false);
+    await _nativeBridge.stopMonitorService();
+    setState(() {
+      _token = '';
+      _currentUser = null;
+      _repos = <GitHubRepo>[];
+      _selectedRepo = null;
+      _tabIndex = 3;
+    });
+  }
+
+  Future<void> _handleSelectRepo(GitHubRepo repo) async {
+    setState(() {
+      _selectedRepo = repo;
+      _selectedBranch = repo.defaultBranch;
+    });
+    await _storage.saveSelectedRepo(repo.fullName);
+    await _loadBranchesFor(repo);
+  }
+
+  Future<void> _handleCreateRepoAndPush(PendingZipUpdate item) async {
+    final nameCtrl = TextEditingController(text: item.suggestedRepoName);
+    bool isPrivate = false;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Tạo dự án mới & Đẩy ZIP lên'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Gói "${item.zipName}" (${item.changedCount} tệp) chưa khớp với Repo nào hiện có.',
+                style: const TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên Repository mới',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Kho riêng tư (Private)'),
+                value: isPrivate,
+                onChanged: (v) => setDlgState(() => isPrivate = v),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Tạo & Đẩy ngay'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed != true || nameCtrl.text.trim().isEmpty) return;
+
+    try {
+      final newRepo = await _api.createRepo(
+        name: nameCtrl.text.trim(),
+        isPrivate: isPrivate,
+        autoInit: true,
+      );
+      await _loadUserAndRepos();
+      await _zipWatcher.pushPendingUpdate(item, overrideRepo: newRepo);
+      if (!mounted) return;
+      setState(() {
+        _selectedRepo = newRepo;
+        _tabIndex = 1;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đã tạo ${newRepo.fullName} và đẩy code thành công!'),
+          backgroundColor: const Color(0xFF15803D),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Không thể tạo repo & đẩy: $e'),
+          backgroundColor: const Color(0xFFB91C1C),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleConfirmPushPending(PendingZipUpdate item) async {
+    try {
+      await _zipWatcher.pushPendingUpdate(item);
+      if (!mounted) return;
+      setState(() => _tabIndex = 1);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đã đẩy ${item.matchedRepo?.name ?? ""} lên GitHub! Đang theo dõi Release...'),
+          backgroundColor: const Color(0xFF15803D),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đẩy thất bại: $e'),
+          backgroundColor: const Color(0xFFB91C1C),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_initialized) {
+      return const Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(height: 14),
+              Text('Đang khởi động GitHub Push - DNT...'),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final pages = <Widget>[
+      PushScreen(
+        api: _api,
+        storage: _storage,
+        monitor: _monitor,
+        zipWatcher: _zipWatcher,
+        repos: _repos,
+        selectedRepo: _selectedRepo,
+        selectedBranch: _selectedBranch,
+        branches: _branches,
+        loadingRepos: _loadingRepos,
+        onRepoSelected: _handleSelectRepo,
+        onBranchSelected: (b) => setState(() => _selectedBranch = b),
+        onRefreshRepos: _loadUserAndRepos,
+        onSwitchToBuilds: () => setState(() => _tabIndex = 1),
+      ),
+      BuildsScreen(
+        api: _api,
+        monitor: _monitor,
+        nativeBridge: _nativeBridge,
+        selectedRepo: _selectedRepo,
+      ),
+      RepoBrowserScreen(
+        api: _api,
+        monitor: _monitor,
+        selectedRepo: _selectedRepo,
+        selectedBranch: _selectedBranch,
+      ),
+      SettingsScreen(
+        currentUser: _currentUser,
+        currentToken: _token,
+        repos: _repos,
+        monitor: _monitor,
+        updater: _updater,
+        zipWatcher: _zipWatcher,
+        nativeBridge: _nativeBridge,
+        onSaveToken: _handleSaveToken,
+        onLogout: _handleLogout,
+      ),
+    ];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              AppVersion.displayName,
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+            if (_currentUser != null)
+              Text(
+                '@${_currentUser!.login} • v${AppVersion.version}',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Theme.of(context).colorScheme.outline,
+                ),
+              ),
+          ],
+        ),
+      ),
+      body: Column(
+        children: [
+          // Clean URL-free app update banner
+          AnimatedBuilder(
+            animation: _updater,
+            builder: (context, _) {
+              if (!_updater.hasReadyUpdate) return const SizedBox.shrink();
+              return Material(
+                color: const Color(0xFF15803D).withAlpha(28),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.system_update, color: Color(0xFF15803D)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Đã tải xong bản ${_updater.availableRelease?.tagName ?? 'mới'} — sẵn sàng cài đặt!',
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                        ),
+                      ),
+                      FilledButton(
+                        onPressed: () => _updater.installDownloadedUpdate(),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF15803D),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                        ),
+                        child: const Text('Cập nhật'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+
+          // Detected new ZIP banner showing match reason & confidence
+          AnimatedBuilder(
+            animation: _zipWatcher,
+            builder: (context, _) {
+              if (_zipWatcher.pendingUpdates.isEmpty) return const SizedBox.shrink();
+              final item = _zipWatcher.pendingUpdates.first;
+              final verLabel = item.detectedVersion != null ? ' v${item.detectedVersion}' : '';
+              final bannerColor = item.isNewProject
+                  ? const Color(0xFF1D4ED8)
+                  : (item.isHighConfidence ? const Color(0xFF15803D) : const Color(0xFFD97706));
+
+              return Material(
+                color: bannerColor.withAlpha(24),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            item.isNewProject
+                                ? Icons.create_new_folder
+                                : (item.isHighConfidence
+                                    ? Icons.verified
+                                    : Icons.warning_amber_rounded),
+                            color: bannerColor,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              item.isNewProject
+                                  ? 'Dự án mới: ${item.suggestedRepoName}$verLabel (${item.changedCount} tệp)'
+                                  : 'Bản mới: ${item.matchedRepo!.name}$verLabel (${item.changedCount} tệp thay đổi)',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        item.matchReason,
+                        style: TextStyle(fontSize: 11, color: bannerColor, fontWeight: FontWeight.w500),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: item.isPushing
+                                  ? null
+                                  : () => item.isNewProject
+                                      ? _handleCreateRepoAndPush(item)
+                                      : _handleConfirmPushPending(item),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: bannerColor,
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                              ),
+                              child: Text(
+                                item.isPushing
+                                    ? 'Đang đẩy...'
+                                    : (item.isNewProject ? 'Tạo Repo & Đẩy lên' : 'Đẩy lên ngay'),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            onPressed: item.isPushing
+                                ? null
+                                : () => _zipWatcher.dismissPendingUpdate(item),
+                            child: const Text('Bỏ qua'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+
+          Expanded(
+            child: IndexedStack(
+              index: _tabIndex,
+              children: pages,
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: AnimatedBuilder(
+        animation: _monitor,
+        builder: (context, _) {
+          final running = _monitor.activeRunningCount;
+          return NavigationBar(
+            selectedIndex: _tabIndex,
+            onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+            destinations: [
+              const NavigationDestination(
+                icon: Icon(Icons.cloud_upload_outlined),
+                selectedIcon: Icon(Icons.cloud_upload),
+                label: 'Đẩy lên',
+              ),
+              NavigationDestination(
+                icon: Badge(
+                  isLabelVisible: running > 0,
+                  label: Text('$running'),
+                  child: const Icon(Icons.rocket_launch_outlined),
+                ),
+                selectedIcon: Badge(
+                  isLabelVisible: running > 0,
+                  label: Text('$running'),
+                  child: const Icon(Icons.rocket_launch),
+                ),
+                label: 'Release & Lỗi',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.folder_outlined),
+                selectedIcon: Icon(Icons.folder),
+                label: 'Thư mục',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.settings_outlined),
+                selectedIcon: Icon(Icons.settings),
+                label: 'Cài đặt',
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}

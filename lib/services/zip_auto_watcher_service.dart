@@ -1,0 +1,952 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import '../core/app_version.dart';
+import '../core/models.dart';
+import 'build_monitor_manager.dart';
+import 'github_api_service.dart';
+import 'native_bridge_service.dart';
+import 'storage_service.dart';
+
+class PendingZipUpdate {
+  final String signature;
+  final String zipPath;
+  final String zipName;
+  final GitHubRepo? matchedRepo; // null means brand-new project not yet on GitHub
+  final String matchReason;
+  final bool isHighConfidence;
+  final String suggestedRepoName;
+  final String? detectedVersion;
+  final String? remoteVersion;
+  final List<StagedFile> stagedFiles;
+  final int changedCount;
+  bool isPushing;
+
+  PendingZipUpdate({
+    required this.signature,
+    required this.zipPath,
+    required this.zipName,
+    required this.matchedRepo,
+    required this.matchReason,
+    required this.isHighConfidence,
+    required this.suggestedRepoName,
+    required this.detectedVersion,
+    required this.remoteVersion,
+    required this.stagedFiles,
+    required this.changedCount,
+    this.isPushing = false,
+  });
+
+  bool get isNewProject => matchedRepo == null;
+}
+
+class _RepoMatchOutcome {
+  final GitHubRepo? repo;
+  final String reason;
+  final bool highConfidence;
+
+  const _RepoMatchOutcome({
+    required this.repo,
+    required this.reason,
+    required this.highConfidence,
+  });
+}
+
+class ZipCleanupResult {
+  final int deletedCount;
+  final List<String> deletedNames;
+
+  const ZipCleanupResult({
+    required this.deletedCount,
+    required this.deletedNames,
+  });
+}
+
+class ZipAutoWatcherService extends ChangeNotifier {
+  final GitHubApiService api;
+  final StorageService storage;
+  final NativeBridgeService nativeBridge;
+  final BuildMonitorManager monitor;
+
+  bool enabled = false;
+  String mode = 'ask'; // 'ask' or 'auto'
+  String watchFolder = '/storage/emulated/0/Download';
+  bool deleteZipAfterPush = false;
+  bool keepLatestZipOnly = true;
+  bool hasPermission = false;
+  bool isScanning = false;
+  String? lastScanStatus;
+
+  Timer? _timer;
+  List<GitHubRepo> _repos = <GitHubRepo>[];
+  Set<String> _processed = <String>{};
+  final List<PendingZipUpdate> _pendingUpdates = <PendingZipUpdate>[];
+  final Map<String, int> _lastObservedSizes = <String, int>{};
+
+  ZipAutoWatcherService({
+    required this.api,
+    required this.storage,
+    required this.nativeBridge,
+    required this.monitor,
+  });
+
+  List<PendingZipUpdate> get pendingUpdates => List.unmodifiable(_pendingUpdates);
+
+  void updateRepos(List<GitHubRepo> repos) {
+    _repos = List<GitHubRepo>.from(repos);
+  }
+
+  Future<void> init() async {
+    enabled = await storage.getAutoWatchEnabled();
+    mode = await storage.getAutoPushMode();
+    deleteZipAfterPush = await storage.getDeleteZipAfterPush();
+    keepLatestZipOnly = await storage.getKeepLatestZipOnly();
+    final savedFolder = await storage.getWatchFolder();
+    watchFolder = (savedFolder != null && savedFolder.isNotEmpty)
+        ? savedFolder
+        : await nativeBridge.getDefaultDownloadDir();
+    _processed = await storage.getProcessedZipSignatures();
+    hasPermission = await nativeBridge.hasStoragePermission();
+
+    if (enabled && hasPermission && api.hasToken) {
+      await _baselineExistingZipsIfFirstRun();
+      _startTimer();
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshPermission() async {
+    hasPermission = await nativeBridge.hasStoragePermission();
+    if (enabled && hasPermission && api.hasToken) {
+      _startTimer();
+    }
+    notifyListeners();
+  }
+
+  Future<bool> setEnabled(bool value) async {
+    if (value) {
+      hasPermission = await nativeBridge.hasStoragePermission();
+      if (!hasPermission) {
+        await nativeBridge.requestStoragePermission();
+        notifyListeners();
+        return false;
+      }
+      await nativeBridge.requestNotificationPermission();
+      enabled = true;
+      await storage.setAutoWatchEnabled(true);
+      await _baselineExistingZipsIfFirstRun();
+      await nativeBridge.startMonitorService(
+        title: 'Đang canh thư mục ZIP mới',
+        body: mode == 'auto'
+            ? 'Tự động đẩy lên GitHub khi có bản cập nhật mới.'
+            : 'Sẽ hỏi xác nhận khi phát hiện bản ZIP mới.',
+      );
+      _startTimer();
+    } else {
+      enabled = false;
+      await storage.setAutoWatchEnabled(false);
+      _timer?.cancel();
+      _timer = null;
+      if (monitor.activeRunningCount == 0) {
+        await nativeBridge.stopMonitorService();
+      }
+    }
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> setMode(String newMode) async {
+    mode = newMode == 'auto' ? 'auto' : 'ask';
+    await storage.setAutoPushMode(mode);
+    if (enabled) {
+      await nativeBridge.startMonitorService(
+        title: 'Đang canh thư mục ZIP mới',
+        body: mode == 'auto'
+            ? 'Tự động đẩy lên GitHub khi có bản cập nhật mới.'
+            : 'Sẽ hỏi xác nhận khi phát hiện bản ZIP mới.',
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> setDeleteZipAfterPush(bool value) async {
+    deleteZipAfterPush = value;
+    await storage.setDeleteZipAfterPush(value);
+    notifyListeners();
+  }
+
+  Future<void> setKeepLatestZipOnly(bool value) async {
+    keepLatestZipOnly = value;
+    await storage.setKeepLatestZipOnly(value);
+    notifyListeners();
+  }
+
+  Future<void> setWatchFolder(String path) async {
+    if (path.trim().isEmpty) return;
+    watchFolder = path.trim();
+    await storage.setWatchFolder(watchFolder);
+    notifyListeners();
+  }
+
+  Future<void> _baselineExistingZipsIfFirstRun() async {
+    if (_processed.isNotEmpty) return;
+    try {
+      final dir = Directory(watchFolder);
+      if (!dir.existsSync()) return;
+      for (final ent in dir.listSync(followLinks: false)) {
+        if (ent is File && ent.path.toLowerCase().endsWith('.zip')) {
+          final stat = ent.statSync();
+          final sig = _makeSignature(ent.path, stat.size, stat.modified.millisecondsSinceEpoch);
+          _processed.add(sig);
+          await storage.addProcessedZipSignature(sig);
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 8), (_) {
+      scanNow(manual: false);
+    });
+  }
+
+  static String _makeSignature(String path, int size, int mtimeMs) {
+    return '${p.basename(path)}|$size|$mtimeMs';
+  }
+
+  static String _stripDiacritics(String input) {
+    var s = input.toLowerCase();
+    const diacritics = {
+      'à': 'a', 'á': 'a', 'ả': 'a', 'ã': 'a', 'ạ': 'a',
+      'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ẳ': 'a', 'ẵ': 'a', 'ặ': 'a',
+      'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ẩ': 'a', 'ẫ': 'a', 'ậ': 'a',
+      'đ': 'd',
+      'è': 'e', 'é': 'e', 'ẻ': 'e', 'ẽ': 'e', 'ẹ': 'e',
+      'ê': 'e', 'ề': 'e', 'ế': 'e', 'ể': 'e', 'ễ': 'e', 'ệ': 'e',
+      'ì': 'i', 'í': 'i', 'ỉ': 'i', 'ĩ': 'i', 'ị': 'i',
+      'ò': 'o', 'ó': 'o', 'ỏ': 'o', 'õ': 'o', 'ọ': 'o',
+      'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ổ': 'o', 'ỗ': 'o', 'ộ': 'o',
+      'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ở': 'o', 'ỡ': 'o', 'ợ': 'o',
+      'ù': 'u', 'ú': 'u', 'ủ': 'u', 'ũ': 'u', 'ụ': 'u',
+      'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ử': 'u', 'ữ': 'u', 'ự': 'u',
+      'ỳ': 'y', 'ý': 'y', 'ỷ': 'y', 'ỹ': 'y', 'ỵ': 'y',
+    };
+    diacritics.forEach((k, v) => s = s.replaceAll(k, v));
+    return s;
+  }
+
+  static String normalizeSlug(String input) {
+    var s = _stripDiacritics(input);
+    s = s.replaceAll(RegExp(r'\s*\(\d+\)$'), '');
+    s = s.replaceAll(RegExp(r'[-_\s]?v?\d+\.\d+(?:\.\d+)?(?:\+\d+)?$'), '');
+    return s.replaceAll(RegExp(r'[^a-z0-9]'), '');
+  }
+
+  static Set<String> _tokenize(String input) {
+    final cleaned = _stripDiacritics(input)
+        .replaceAll(RegExp(r'v?\d+\.\d+(?:\.\d+)?(?:\+\d+)?'), ' ')
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return <String>{};
+    return cleaned.split(RegExp(r'\s+')).where((t) => t.length >= 2).toSet();
+  }
+
+  static String? _extractVersionFromFilename(String fileName) {
+    final base = p.basenameWithoutExtension(fileName);
+    final m = RegExp(r'v?(\d+\.\d+(?:\.\d+)?)').firstMatch(base);
+    return m?.group(1);
+  }
+
+  static bool _isJunkPath(String posixPath) {
+    final lower = posixPath.toLowerCase();
+    for (final seg in lower.split('/')) {
+      if (seg == '__pycache__' ||
+          seg == '.git' ||
+          seg == '.dart_tool' ||
+          seg == 'build' ||
+          seg == '.idea' ||
+          seg == '.vscode' ||
+          seg == '__macosx' ||
+          seg == '.ds_store' ||
+          seg == 'thumbs.db') {
+        return true;
+      }
+    }
+    return lower.endsWith('.pyc') || lower.endsWith('.pyo');
+  }
+
+  static String? _extractVersionFromFiles(Map<String, Uint8List> files, String zipName) {
+    final pubBytes = files['pubspec.yaml'];
+    if (pubBytes != null) {
+      final text = utf8.decode(pubBytes, allowMalformed: true);
+      final m = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)', multiLine: true)
+          .firstMatch(text);
+      if (m != null) return m.group(1);
+    }
+    final manifestBytes = files['manifest.json'];
+    if (manifestBytes != null) {
+      final text = utf8.decode(manifestBytes, allowMalformed: true);
+      final m = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(text);
+      if (m != null) return m.group(1);
+    }
+    return _extractVersionFromFilename(zipName);
+  }
+
+  static String? _extractInternalProjectName(Map<String, Uint8List> files) {
+    final pubBytes = files['pubspec.yaml'];
+    if (pubBytes != null) {
+      final text = utf8.decode(pubBytes, allowMalformed: true);
+      final m = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true).firstMatch(text);
+      if (m != null) return m.group(1)?.trim();
+    }
+    final manifestBytes = files['manifest.json'];
+    if (manifestBytes != null) {
+      final text = utf8.decode(manifestBytes, allowMalformed: true);
+      final m = RegExp(r'"name"\s*:\s*"([^"]+)"').firstMatch(text);
+      if (m != null) return m.group(1)?.trim();
+    }
+    final pkgBytes = files['package.json'];
+    if (pkgBytes != null) {
+      final text = utf8.decode(pkgBytes, allowMalformed: true);
+      final m = RegExp(r'"name"\s*:\s*"([^"]+)"').firstMatch(text);
+      if (m != null) return m.group(1)?.trim();
+    }
+    return null;
+  }
+
+  /// Deep 4-tier project identity matcher reading unpacked code, pubspec/manifest,
+  /// top-level folder, and project type (Flutter mobile vs Chrome extension) to prevent mismatches.
+  _RepoMatchOutcome _matchRepoDeep({
+    required String zipName,
+    required String? topFolderName,
+    required Map<String, Uint8List> files,
+  }) {
+    if (_repos.isEmpty) {
+      return const _RepoMatchOutcome(repo: null, reason: 'Chưa có danh sách Repo', highConfidence: false);
+    }
+
+    // Tier 1 (100% Exact): Scan key unpacked source/config files for explicit "owner/repo" reference
+    final inspectPaths = files.keys.where((k) {
+      final low = k.toLowerCase();
+      return low == 'pubspec.yaml' ||
+          low == 'readme.md' ||
+          low == 'manifest.json' ||
+          low == 'package.json' ||
+          low.startsWith('.github/workflows/') ||
+          low.endsWith('app_version.dart') ||
+          low.endsWith('updater_service.dart') ||
+          low.endsWith('update_service.dart') ||
+          low == 'lib/main.dart';
+    }).toList();
+
+    final combinedCodeText = StringBuffer();
+    for (final path in inspectPaths) {
+      final bytes = files[path];
+      if (bytes != null && bytes.length <= 128 * 1024) {
+        combinedCodeText.writeln(utf8.decode(bytes, allowMalformed: true).toLowerCase());
+      }
+    }
+    final hay = combinedCodeText.toString();
+
+    final tier1Matches = <GitHubRepo>[];
+    for (final repo in _repos) {
+      if (hay.contains(repo.fullName.toLowerCase())) {
+        tier1Matches.add(repo);
+      }
+    }
+    if (tier1Matches.length == 1) {
+      return _RepoMatchOutcome(
+        repo: tier1Matches.first,
+        reason: 'Khớp chính xác ${tier1Matches.first.fullName} trong mã nguồn',
+        highConfidence: true,
+      );
+    }
+
+    // Tier 2 (99% Exact): Internal project name from pubspec.yaml / manifest.json / package.json
+    final internalName = _extractInternalProjectName(files);
+    final internalSlug = internalName != null ? normalizeSlug(internalName) : '';
+    if (internalSlug.isNotEmpty) {
+      for (final repo in _repos) {
+        if (normalizeSlug(repo.name) == internalSlug) {
+          return _RepoMatchOutcome(
+            repo: repo,
+            reason: 'Khớp tên dự án "$internalName" trong mã nguồn',
+            highConfidence: true,
+          );
+        }
+      }
+    }
+
+    // Tier 3 (95% Exact): Top-level ZIP folder or ZIP filename exact slug match
+    final topSlug = (topFolderName != null && topFolderName.isNotEmpty)
+        ? normalizeSlug(topFolderName)
+        : '';
+    final zipSlug = normalizeSlug(p.basenameWithoutExtension(zipName));
+
+    if (topSlug.isNotEmpty) {
+      for (final repo in _repos) {
+        if (normalizeSlug(repo.name) == topSlug) {
+          return _RepoMatchOutcome(
+            repo: repo,
+            reason: 'Khớp chính xác thư mục gốc "$topFolderName"',
+            highConfidence: true,
+          );
+        }
+      }
+    }
+    if (zipSlug.isNotEmpty) {
+      for (final repo in _repos) {
+        if (normalizeSlug(repo.name) == zipSlug) {
+          return _RepoMatchOutcome(
+            repo: repo,
+            reason: 'Khớp tên gói ZIP',
+            highConfidence: true,
+          );
+        }
+      }
+    }
+
+    // Tier 4: Weighted token + platform-type guard (prevents Mobile vs Chrome Extension cross-mismatch)
+    final isFlutterMobile = files.containsKey('pubspec.yaml');
+    final isChromeExt = files.containsKey('manifest.json') && !isFlutterMobile;
+
+    final zipTokens = <String>{
+      ..._tokenize(p.basenameWithoutExtension(zipName)),
+      if (topFolderName != null) ..._tokenize(topFolderName),
+      if (internalName != null) ..._tokenize(internalName),
+    };
+
+    GitHubRepo? bestRepo;
+    int bestScore = 0;
+    int secondScore = 0;
+
+    for (final repo in _repos) {
+      final repoLow = repo.name.toLowerCase();
+      final repoSlug = normalizeSlug(repo.name);
+      final repoTokens = _tokenize(repo.name);
+      if (repoTokens.isEmpty) continue;
+
+      int score = 0;
+      final shared = zipTokens.intersection(repoTokens);
+      score += shared.length * 25;
+
+      // Substring bonus for long slugs
+      if (internalSlug.length >= 6 &&
+          (repoSlug.contains(internalSlug) || internalSlug.contains(repoSlug))) {
+        score += 35;
+      }
+      if (topSlug.length >= 6 && (repoSlug.contains(topSlug) || topSlug.contains(repoSlug))) {
+        score += 30;
+      }
+
+      // Platform guard: strongly penalize conflicting platform types
+      final repoLooksMobile = repoLow.contains('mobile') || repoLow.contains('android');
+      final repoLooksExt = repoLow.contains('ext') || repoLow.contains('chrome');
+      if (isFlutterMobile && repoLooksExt && !repoLooksMobile) {
+        score -= 60;
+      }
+      if (isChromeExt && repoLooksMobile && !repoLooksExt) {
+        score -= 60;
+      }
+
+      if (score > bestScore) {
+        secondScore = bestScore;
+        bestScore = score;
+        bestRepo = repo;
+      } else if (score > secondScore) {
+        secondScore = score;
+      }
+    }
+
+    if (bestRepo != null && bestScore >= 55) {
+      final clearWinner = (bestScore - secondScore) >= 25;
+      return _RepoMatchOutcome(
+        repo: bestRepo,
+        reason: clearWinner
+            ? 'Khớp tên dự án & loại mã nguồn (${internalName ?? topFolderName ?? zipName})'
+            : 'Gợi ý gần nhất (cần bạn xác nhận)',
+        highConfidence: clearWinner,
+      );
+    }
+
+    return const _RepoMatchOutcome(
+      repo: null,
+      reason: 'Không trùng khớp với Repo nào hiện có',
+      highConfidence: false,
+    );
+  }
+
+  /// Keeps only the single newest ZIP version per project in [watchFolder]
+  /// and deletes all older ZIP versions.
+  Future<ZipCleanupResult> cleanupOldZips({String? onlyProjectSlug}) async {
+    final deleted = <String>[];
+    hasPermission = await nativeBridge.hasStoragePermission();
+    if (!hasPermission) {
+      return const ZipCleanupResult(deletedCount: 0, deletedNames: <String>[]);
+    }
+
+    try {
+      final dir = Directory(watchFolder);
+      if (!dir.existsSync()) {
+        return const ZipCleanupResult(deletedCount: 0, deletedNames: <String>[]);
+      }
+
+      final groups = <String, List<_ZipCandidateMeta>>{};
+      for (final ent in dir.listSync(followLinks: false)) {
+        if (ent is! File || !ent.path.toLowerCase().endsWith('.zip')) continue;
+        final name = p.basename(ent.path);
+        final slug = normalizeSlug(p.basenameWithoutExtension(name));
+        if (slug.isEmpty) continue;
+        if (onlyProjectSlug != null &&
+            onlyProjectSlug.isNotEmpty &&
+            slug != onlyProjectSlug &&
+            !slug.contains(onlyProjectSlug) &&
+            !onlyProjectSlug.contains(slug)) {
+          continue;
+        }
+        final stat = ent.statSync();
+        groups.putIfAbsent(slug, () => <_ZipCandidateMeta>[]).add(
+              _ZipCandidateMeta(
+                file: ent,
+                name: name,
+                version: _extractVersionFromFilename(name),
+                modified: stat.modified,
+              ),
+            );
+      }
+
+      for (final list in groups.values) {
+        if (list.length < 2) continue;
+        list.sort((a, b) {
+          if (a.version != null && b.version != null && a.version != b.version) {
+            return AppVersion.isNewer(a.version!, b.version!) ? -1 : 1;
+          }
+          return b.modified.compareTo(a.modified);
+        });
+        for (int i = 1; i < list.length; i++) {
+          try {
+            if (list[i].file.existsSync()) {
+              list[i].file.deleteSync();
+              deleted.add(list[i].name);
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    if (deleted.isNotEmpty) {
+      lastScanStatus = 'Đã dọn ${deleted.length} bản ZIP cũ, giữ lại bản mới nhất.';
+      notifyListeners();
+    }
+    return ZipCleanupResult(deletedCount: deleted.length, deletedNames: deleted);
+  }
+
+  Future<String?> handlePostPushZipCleanup({
+    String? zipPath,
+    String? zipName,
+    String? projectName,
+  }) async {
+    final notes = <String>[];
+    final targetSlug = projectName != null && projectName.isNotEmpty
+        ? normalizeSlug(projectName)
+        : (zipName != null ? normalizeSlug(p.basenameWithoutExtension(zipName)) : null);
+
+    if (deleteZipAfterPush) {
+      bool deletedMain = false;
+      if (zipPath != null && zipPath.isNotEmpty) {
+        try {
+          final f = File(zipPath);
+          if (f.existsSync()) {
+            f.deleteSync();
+            deletedMain = true;
+          }
+        } catch (_) {}
+      }
+      if (zipName != null && zipName.isNotEmpty) {
+        try {
+          final orig = File(p.join(watchFolder, zipName));
+          if (orig.existsSync()) {
+            orig.deleteSync();
+            deletedMain = true;
+          }
+        } catch (_) {}
+      }
+      if (deletedMain) {
+        notes.add('đã xóa file ZIP vừa đẩy');
+      }
+    }
+
+    if (keepLatestZipOnly) {
+      final res = await cleanupOldZips(onlyProjectSlug: targetSlug);
+      if (res.deletedCount > 0) {
+        notes.add('đã dọn ${res.deletedCount} bản ZIP cũ hơn');
+      }
+    }
+
+    return notes.isEmpty ? null : notes.join(', ');
+  }
+
+  Future<void> scanNow({bool manual = true}) async {
+    if (isScanning || !api.hasToken) return;
+    hasPermission = await nativeBridge.hasStoragePermission();
+    if (!hasPermission) {
+      if (manual) {
+        lastScanStatus = 'Cần cấp quyền truy cập bộ nhớ để quét thư mục Download.';
+        notifyListeners();
+      }
+      return;
+    }
+
+    isScanning = true;
+    if (manual) {
+      lastScanStatus = 'Đang quét thư mục $watchFolder...';
+      notifyListeners();
+    }
+
+    try {
+      final dir = Directory(watchFolder);
+      if (!dir.existsSync()) {
+        if (manual) lastScanStatus = 'Không tìm thấy thư mục $watchFolder.';
+        return;
+      }
+
+      if (keepLatestZipOnly) {
+        await cleanupOldZips();
+      }
+
+      final zipFiles = dir
+          .listSync(followLinks: false)
+          .whereType<File>()
+          .where((f) => f.path.toLowerCase().endsWith('.zip'))
+          .toList();
+
+      zipFiles.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+
+      int foundCount = 0;
+      for (final file in zipFiles.take(15)) {
+        final stat = file.statSync();
+        if (stat.size <= 0 || stat.size > 40 * 1024 * 1024) continue;
+        final sig = _makeSignature(file.path, stat.size, stat.modified.millisecondsSinceEpoch);
+        if (!manual && _processed.contains(sig)) continue;
+        if (_pendingUpdates.any((u) => u.signature == sig)) continue;
+
+        if (!manual) {
+          final prevSize = _lastObservedSizes[file.path];
+          _lastObservedSizes[file.path] = stat.size;
+          if (prevSize == null || prevSize != stat.size) {
+            continue;
+          }
+        }
+
+        final handled = await _inspectCandidateZip(file, sig, manual: manual);
+        if (handled) foundCount++;
+        if (manual && foundCount >= 3) break;
+      }
+
+      if (manual) {
+        lastScanStatus = foundCount > 0
+            ? 'Phát hiện $foundCount gói ZIP cập nhật mới.'
+            : 'Không có file ZIP dự án mới nào trong thư mục.';
+      }
+    } catch (e) {
+      if (manual) lastScanStatus = 'Lỗi quét thư mục: $e';
+    } finally {
+      isScanning = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> _inspectCandidateZip(File file, String sig, {required bool manual}) async {
+    try {
+      final zipBytes = await file.readAsBytes();
+      final archive = ZipDecoder().decodeBytes(zipBytes);
+      final rawEntries = <String, Uint8List>{};
+
+      for (final item in archive) {
+        if (!item.isFile) continue;
+        var norm = item.name.replaceAll('\\', '/').trim();
+        while (norm.startsWith('/')) {
+          norm = norm.substring(1);
+        }
+        if (norm.isEmpty || _isJunkPath(norm)) continue;
+        final content = item.content;
+        if (content is List<int>) {
+          rawEntries[norm] = Uint8List.fromList(content);
+        }
+      }
+
+      if (rawEntries.isEmpty) return false;
+
+      String? commonRoot;
+      final roots = <String>{};
+      bool allNested = true;
+      for (final k in rawEntries.keys) {
+        final idx = k.indexOf('/');
+        if (idx <= 0) {
+          allNested = false;
+          break;
+        }
+        roots.add(k.substring(0, idx));
+      }
+      if (allNested && roots.length == 1) {
+        commonRoot = roots.first;
+      }
+
+      final mapped = <String, Uint8List>{};
+      for (final e in rawEntries.entries) {
+        var target = e.key;
+        if (commonRoot != null && target.startsWith('$commonRoot/')) {
+          target = target.substring(commonRoot.length + 1);
+        }
+        if (target.isNotEmpty) mapped[target] = e.value;
+      }
+
+      final looksLikeProject = mapped.containsKey('pubspec.yaml') ||
+          mapped.containsKey('manifest.json') ||
+          mapped.containsKey('package.json') ||
+          mapped.containsKey('README.md') ||
+          mapped.keys.any((k) => k.startsWith('.github/workflows/'));
+      if (!looksLikeProject) {
+        _processed.add(sig);
+        await storage.addProcessedZipSignature(sig);
+        return false;
+      }
+
+      final zipName = p.basename(file.path);
+      final detectedVersion = _extractVersionFromFiles(mapped, zipName);
+      final outcome = _matchRepoDeep(
+        zipName: zipName,
+        topFolderName: commonRoot,
+        files: mapped,
+      );
+      final matchedRepo = outcome.repo;
+
+      if (matchedRepo != null) {
+        final remoteSnap = await api.getBranchTree(
+          matchedRepo.owner,
+          matchedRepo.name,
+          matchedRepo.defaultBranch,
+        );
+        final remoteShas = <String, String>{};
+        for (final e in remoteSnap.entries) {
+          if (e.type == 'blob') remoteShas[e.path] = e.sha;
+        }
+
+        // Extra safety check: verify remote pubspec.yaml name matches local pubspec.yaml name!
+        String? remoteVersion;
+        bool pubspecNameConflict = false;
+        if (remoteShas.containsKey('pubspec.yaml') && mapped.containsKey('pubspec.yaml')) {
+          try {
+            final remotePub = await api.getFileTextContent(
+              matchedRepo.owner,
+              matchedRepo.name,
+              matchedRepo.defaultBranch,
+              'pubspec.yaml',
+            );
+            final mVer = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)', multiLine: true)
+                .firstMatch(remotePub);
+            remoteVersion = mVer?.group(1);
+
+            final mRemName = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true)
+                .firstMatch(remotePub);
+            final localInternal = _extractInternalProjectName(mapped);
+            if (mRemName != null && localInternal != null) {
+              if (normalizeSlug(mRemName.group(1)!) != normalizeSlug(localInternal)) {
+                pubspecNameConflict = true;
+              }
+            }
+          } catch (_) {}
+        }
+
+        final staged = <StagedFile>[];
+        int changedCount = 0;
+        for (final entry in mapped.entries) {
+          final localSha = GitHubApiService.computeGitBlobSha(entry.value);
+          final remoteSha = remoteShas[entry.key];
+          final status = remoteSha == null
+              ? FileChangeStatus.added
+              : (remoteSha != localSha
+                  ? FileChangeStatus.modified
+                  : FileChangeStatus.unchanged);
+          if (status != FileChangeStatus.unchanged) changedCount++;
+          staged.add(StagedFile(
+            repoPath: entry.key,
+            bytes: entry.value,
+            size: entry.value.length,
+            status: status,
+            selected: status != FileChangeStatus.unchanged,
+          ));
+        }
+
+        if (changedCount == 0) {
+          _processed.add(sig);
+          await storage.addProcessedZipSignature(sig);
+          return false;
+        }
+        if (detectedVersion != null &&
+            remoteVersion != null &&
+            detectedVersion != remoteVersion &&
+            !AppVersion.isNewer(detectedVersion, remoteVersion)) {
+          _processed.add(sig);
+          await storage.addProcessedZipSignature(sig);
+          return false;
+        }
+
+        final safeForAuto = outcome.highConfidence && !pubspecNameConflict;
+        final reasonText = pubspecNameConflict
+            ? 'Cảnh báo: tên pubspec.yaml khác nhau — hãy kiểm tra lại!'
+            : outcome.reason;
+
+        final pending = PendingZipUpdate(
+          signature: sig,
+          zipPath: file.path,
+          zipName: zipName,
+          matchedRepo: matchedRepo,
+          matchReason: reasonText,
+          isHighConfidence: safeForAuto,
+          suggestedRepoName: matchedRepo.name,
+          detectedVersion: detectedVersion,
+          remoteVersion: remoteVersion,
+          stagedFiles: staged,
+          changedCount: changedCount,
+        );
+
+        // Only auto-push when confidence is 100% safe and no pubspec conflict!
+        if (mode == 'auto' && !manual && safeForAuto) {
+          await pushPendingUpdate(pending, isAutoMode: true);
+        } else {
+          _pendingUpdates.insert(0, pending);
+          notifyListeners();
+          final verStr = detectedVersion != null ? ' (v$detectedVersion)' : '';
+          await nativeBridge.showAlertNotification(
+            id: sig.hashCode.abs() % 100000,
+            title: 'Phát hiện bản mới: ${matchedRepo.name}$verStr',
+            body: '$reasonText • $changedCount tệp thay đổi.',
+            isError: false,
+          );
+        }
+        return true;
+      } else {
+        final internalName = _extractInternalProjectName(mapped);
+        final rawSuggested = (commonRoot ?? internalName ?? p.basenameWithoutExtension(zipName))
+            .replaceAll(RegExp(r'[-_\s]?v?\d+\.\d+(?:\.\d+)?$'), '')
+            .replaceAll(RegExp(r'\s+'), '-');
+        final staged = mapped.entries
+            .map((e) => StagedFile(
+                  repoPath: e.key,
+                  bytes: e.value,
+                  size: e.value.length,
+                  status: FileChangeStatus.added,
+                  selected: true,
+                ))
+            .toList();
+
+        final pending = PendingZipUpdate(
+          signature: sig,
+          zipPath: file.path,
+          zipName: zipName,
+          matchedRepo: null,
+          matchReason: 'Dự án mới chưa có trên GitHub',
+          isHighConfidence: false,
+          suggestedRepoName: rawSuggested.isEmpty ? 'New-Project-DNT' : rawSuggested,
+          detectedVersion: detectedVersion,
+          remoteVersion: null,
+          stagedFiles: staged,
+          changedCount: staged.length,
+        );
+
+        _pendingUpdates.insert(0, pending);
+        notifyListeners();
+        await nativeBridge.showAlertNotification(
+          id: sig.hashCode.abs() % 100000,
+          title: 'Phát hiện dự án mới: ${pending.suggestedRepoName}',
+          body: 'Chưa có trên GitHub (${staged.length} tệp). Mở app để tạo Repo mới & đẩy lên.',
+          isError: false,
+        );
+        return true;
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> pushPendingUpdate(
+    PendingZipUpdate item, {
+    bool isAutoMode = false,
+    GitHubRepo? overrideRepo,
+  }) async {
+    final targetRepo = overrideRepo ?? item.matchedRepo;
+    if (targetRepo == null) return;
+
+    item.isPushing = true;
+    notifyListeners();
+
+    try {
+      final verTag = item.detectedVersion != null ? 'v${item.detectedVersion} ' : '';
+      await api.atomicPushFiles(
+        owner: targetRepo.owner,
+        repo: targetRepo.name,
+        branch: targetRepo.defaultBranch,
+        files: item.stagedFiles,
+        commitMessage: '${isAutoMode ? "Tự động cập nhật" : "Cập nhật"} $verTag(${item.zipName})',
+      );
+
+      _processed.add(item.signature);
+      await storage.addProcessedZipSignature(item.signature);
+      _pendingUpdates.removeWhere((u) => u.signature == item.signature);
+
+      final cleanupNote = await handlePostPushZipCleanup(
+        zipPath: item.zipPath,
+        zipName: item.zipName,
+        projectName: targetRepo.name,
+      );
+
+      await monitor.trackFreshPush(targetRepo.fullName);
+
+      if (isAutoMode) {
+        final extra = cleanupNote != null ? ' ($cleanupNote)' : '';
+        await nativeBridge.showAlertNotification(
+          id: (item.signature.hashCode.abs() + 1) % 100000,
+          title: 'Đã tự động đẩy: ${targetRepo.name} $verTag',
+          body: 'Đã đẩy ${item.changedCount} tệp lên ${targetRepo.defaultBranch}$extra. Đang theo dõi Release...',
+          isError: false,
+        );
+      }
+    } finally {
+      item.isPushing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> dismissPendingUpdate(PendingZipUpdate item) async {
+    _processed.add(item.signature);
+    await storage.addProcessedZipSignature(item.signature);
+    _pendingUpdates.removeWhere((u) => u.signature == item.signature);
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
+class _ZipCandidateMeta {
+  final File file;
+  final String name;
+  final String? version;
+  final DateTime modified;
+
+  const _ZipCandidateMeta({
+    required this.file,
+    required this.name,
+    required this.version,
+    required this.modified,
+  });
+}

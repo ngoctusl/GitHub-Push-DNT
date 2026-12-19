@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""
+Configures Android native platform files for GitHub Push - DNT:
+- AndroidManifest.xml (permissions, FileProvider, ForegroundService)
+- res/xml/file_paths.xml
+- MainActivity.kt (MethodChannel bridge for notifications, foreground service, APK installer)
+- BuildMonitorService.kt (Foreground service for reliable background build tracking)
+- Release signing config (keys/dnt_release.jks) for both build.gradle.kts and build.gradle
+- Mipmap launcher icons from assets/icon.png
+"""
+import os
+import re
+import shutil
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ANDROID_DIR = os.path.join(ROOT, "android")
+APP_DIR = os.path.join(ANDROID_DIR, "app")
+MAIN_DIR = os.path.join(APP_DIR, "src", "main")
+KOTLIN_PKG_DIR = os.path.join(MAIN_DIR, "kotlin", "com", "dnt", "github_push_dnt")
+RES_DIR = os.path.join(MAIN_DIR, "res")
+
+ANDROID_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+
+    <application
+        android:label="GitHub Push - DNT"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".BuildMonitorService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
+</manifest>
+"""
+
+FILE_PATHS_XML = """<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="cache" path="." />
+    <external-cache-path name="external_cache" path="." />
+    <files-path name="files" path="." />
+    <external-files-path name="external_files" path="." />
+</paths>
+"""
+
+BUILD_MONITOR_SERVICE_KT = """package com.dnt.github_push_dnt
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+
+class BuildMonitorService : Service() {
+
+    companion object {
+        const val CHANNEL_MONITOR = "dnt_build_monitor_channel"
+        const val CHANNEL_ALERT = "dnt_build_alert_channel"
+        const val NOTIF_ID_SERVICE = 9001
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_BODY = "body"
+
+        fun ensureChannels(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+                val monitorChannel = NotificationChannel(
+                    CHANNEL_MONITOR,
+                    "Theo dõi Build nền",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Giữ kết nối theo dõi tiến trình GitHub Actions khi ẩn ứng dụng"
+                    setShowBadge(false)
+                }
+                manager.createNotificationChannel(monitorChannel)
+
+                val alertChannel = NotificationChannel(
+                    CHANNEL_ALERT,
+                    "Thông báo Release & Lỗi Build",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Thông báo ngay khi dự án Release thành công hoặc Build thất bại"
+                    enableVibration(true)
+                }
+                manager.createNotificationChannel(alertChannel)
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannels(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureChannels(this)
+        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "GitHub Push - DNT"
+        val body = intent?.getStringExtra(EXTRA_BODY) ?: "Đang theo dõi tiến trình GitHub Actions..."
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, pendingFlags)
+
+        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_MONITOR)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID_SERVICE, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID_SERVICE, notification)
+        }
+
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
+"""
+
+MAIN_ACTIVITY_KT = """package com.dnt.github_push_dnt
+
+import android.Manifest
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+
+class MainActivity : FlutterActivity() {
+    private val channelName = "com.dnt.github_push_dnt/native"
+    private val notifReqCode = 20261
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        BuildMonitorService.ensureChannels(this)
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "requestNotificationPermission" -> {
+                    val granted = requestNotifPermissionIfNeeded()
+                    result.success(granted)
+                }
+                "showAlertNotification" -> {
+                    val id = call.argument<Int>("id") ?: (System.currentTimeMillis() % 100000).toInt()
+                    val title = call.argument<String>("title") ?: "GitHub Push - DNT"
+                    val body = call.argument<String>("body") ?: ""
+                    val isError = call.argument<Boolean>("isError") ?: false
+                    showAlertNotification(id, title, body, isError)
+                    result.success(true)
+                }
+                "startMonitorService" -> {
+                    val title = call.argument<String>("title") ?: "Đang theo dõi GitHub Actions"
+                    val body = call.argument<String>("body") ?: "Chờ kết quả build & release..."
+                    val intent = Intent(this, BuildMonitorService::class.java).apply {
+                        putExtra(BuildMonitorService.EXTRA_TITLE, title)
+                        putExtra(BuildMonitorService.EXTRA_BODY, body)
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(intent)
+                        } else {
+                            startService(intent)
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
+                "stopMonitorService" -> {
+                    try {
+                        stopService(Intent(this, BuildMonitorService::class.java))
+                    } catch (_: Exception) {
+                    }
+                    result.success(true)
+                }
+                "installApk" -> {
+                    val filePath = call.argument<String>("path")
+                    if (filePath.isNullOrEmpty()) {
+                        result.error("INVALID_PATH", "Đường dẫn APK trống", null)
+                    } else {
+                        val ok = installApkFile(filePath)
+                        result.success(ok)
+                    }
+                }
+                "openExternalUrl" -> {
+                    val url = call.argument<String>("url")
+                    if (url.isNullOrEmpty()) {
+                        result.success(false)
+                    } else {
+                        try {
+                            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(browserIntent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                }
+                "hasStoragePermission" -> {
+                    val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Environment.isExternalStorageManager()
+                    } else {
+                        ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.READ_EXTERNAL_STORAGE
+                        ) == PackageManager.PERMISSION_GRANTED
+                    }
+                    result.success(ok)
+                }
+                "requestStoragePermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        if (!Environment.isExternalStorageManager()) {
+                            try {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:$packageName")
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                            } catch (_: Exception) {
+                                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(fallback)
+                            }
+                            result.success(false)
+                        } else {
+                            result.success(true)
+                        }
+                    } else {
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE),
+                            20262
+                        )
+                        result.success(false)
+                    }
+                }
+                "getDefaultDownloadDir" -> {
+                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    result.success(dir?.absolutePath ?: "/storage/emulated/0/Download")
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun requestNotifPermissionIfNeeded(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val status = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            if (status != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), notifReqCode)
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun showAlertNotification(id: Int, title: String, body: String, isError: Boolean) {
+        BuildMonitorService.ensureChannels(this)
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pendingIntent = PendingIntent.getActivity(this, id, openIntent, pendingFlags)
+
+        val builder = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        if (isError) {
+            builder.setColor(0xFFDC2626.toInt())
+        } else {
+            builder.setColor(0xFF16A34A.toInt())
+        }
+
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(id, builder.build())
+    }
+
+    private fun installApkFile(filePath: String): Boolean {
+        val file = File(filePath)
+        if (!file.exists()) return false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (!packageManager.canRequestPackageInstalls()) {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(settingsIntent)
+                return false
+            }
+        }
+
+        val apkUri: Uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            file
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(installIntent)
+        return true
+    }
+}
+"""
+
+
+def write_text(path: str, content: str):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+    print(f"Wrote: {os.path.relpath(path, ROOT)}")
+
+
+def setup_icons():
+    icon_src = os.path.join(ROOT, "assets", "icon.png")
+    if not os.path.exists(icon_src):
+        print("Warning: assets/icon.png not found, skipping mipmap generation")
+        return
+    try:
+        from PIL import Image
+    except ImportError:
+        print("Warning: Pillow not installed, skipping mipmap icon resize")
+        return
+
+    sizes = {
+        "mipmap-mdpi": 48,
+        "mipmap-hdpi": 72,
+        "mipmap-xhdpi": 96,
+        "mipmap-xxhdpi": 144,
+        "mipmap-xxxhdpi": 192,
+    }
+    base = Image.open(icon_src).convert("RGBA")
+    for folder, px in sizes.items():
+        out_dir = os.path.join(RES_DIR, folder)
+        os.makedirs(out_dir, exist_ok=True)
+        resized = base.resize((px, px), Image.LANCZOS)
+        resized.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
+    print("Generated mipmap launcher icons from assets/icon.png")
+
+
+def setup_signing():
+    jks_src = os.path.join(ROOT, "keys", "dnt_release.jks")
+    jks_dst = os.path.join(APP_DIR, "dnt_release.jks")
+    if os.path.exists(jks_src):
+        shutil.copy2(jks_src, jks_dst)
+        print("Copied permanent release keystore to android/app/dnt_release.jks")
+
+    key_props = (
+        "storePassword=DntGitHubPush2026!\n"
+        "keyPassword=DntGitHubPush2026!\n"
+        "keyAlias=dnt_github_push\n"
+        "storeFile=dnt_release.jks\n"
+    )
+    write_text(os.path.join(ANDROID_DIR, "key.properties"), key_props)
+
+    kts_path = os.path.join(APP_DIR, "build.gradle.kts")
+    groovy_path = os.path.join(APP_DIR, "build.gradle")
+
+    if os.path.exists(kts_path):
+        patch_gradle_kts(kts_path)
+    elif os.path.exists(groovy_path):
+        patch_gradle_groovy(groovy_path)
+    else:
+        print("Warning: neither build.gradle.kts nor build.gradle found!")
+
+
+def patch_gradle_kts(path: str):
+    with open(path, "r", encoding="utf-8") as f:
+        src = f.read()
+
+    if "java.util.Properties" not in src:
+        imports_header = (
+            "import java.util.Properties\n"
+            "import java.io.FileInputStream\n\n"
+            "val keystoreProperties = Properties()\n"
+            "val keystorePropertiesFile = rootProject.file(\"key.properties\")\n"
+            "if (keystorePropertiesFile.exists()) {\n"
+            "    keystoreProperties.load(FileInputStream(keystorePropertiesFile))\n"
+            "}\n\n"
+        )
+        # Insert after plugins { ... }
+        m = re.search(r"plugins\s*\{[^}]*\}", src, flags=re.S)
+        if m:
+            src = src[: m.end()] + "\n\n" + imports_header + src[m.end() :]
+        else:
+            src = imports_header + src
+
+    src = re.sub(r"minSdk\s*=\s*[^\n]+", "minSdk = 24", src)
+    src = re.sub(r"targetSdk\s*=\s*[^\n]+", "targetSdk = 34", src)
+
+    if 'create("release")' not in src and "signingConfigs" not in src:
+        signing_block = """
+    signingConfigs {
+        create("release") {
+            keyAlias = keystoreProperties.getProperty("keyAlias")
+            keyPassword = keystoreProperties.getProperty("keyPassword")
+            storeFile = file(keystoreProperties.getProperty("storeFile", "dnt_release.jks"))
+            storePassword = keystoreProperties.getProperty("storePassword")
+        }
+    }
+"""
+        src = src.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+
+    src = src.replace(
+        'signingConfig = signingConfigs.getByName("debug")',
+        'signingConfig = signingConfigs.getByName("release")',
+    )
+
+    write_text(path, src)
+
+
+def patch_gradle_groovy(path: str):
+    with open(path, "r", encoding="utf-8") as f:
+        src = f.read()
+
+    if "keystoreProperties" not in src:
+        header = (
+            "def keystoreProperties = new Properties()\n"
+            "def keystorePropertiesFile = rootProject.file('key.properties')\n"
+            "if (keystorePropertiesFile.exists()) {\n"
+            "    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))\n"
+            "}\n\n"
+        )
+        src = header + src
+
+    src = re.sub(r"minSdk\s+[^\n]+", "minSdk 24", src)
+    src = re.sub(r"minSdkVersion\s+[^\n]+", "minSdkVersion 24", src)
+    src = re.sub(r"targetSdk\s+[^\n]+", "targetSdk 34", src)
+    src = re.sub(r"targetSdkVersion\s+[^\n]+", "targetSdkVersion 34", src)
+
+    if "signingConfigs {" not in src:
+        signing_block = """
+    signingConfigs {
+        release {
+            keyAlias keystoreProperties['keyAlias']
+            keyPassword keystoreProperties['keyPassword']
+            storeFile file(keystoreProperties['storeFile'] ?: 'dnt_release.jks')
+            storePassword keystoreProperties['storePassword']
+        }
+    }
+"""
+        src = src.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+
+    src = src.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.release")
+    src = src.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+
+    write_text(path, src)
+
+
+def clean_old_kotlin_activities():
+    kotlin_root = os.path.join(MAIN_DIR, "kotlin")
+    if not os.path.exists(kotlin_root):
+        return
+    for dirpath, _, filenames in os.walk(kotlin_root):
+        for fn in filenames:
+            if fn == "MainActivity.kt":
+                full = os.path.join(dirpath, fn)
+                if os.path.abspath(full) != os.path.abspath(os.path.join(KOTLIN_PKG_DIR, "MainActivity.kt")):
+                    os.remove(full)
+                    print(f"Removed duplicate default MainActivity.kt: {full}")
+
+
+def main():
+    if not os.path.exists(ANDROID_DIR):
+        print("Error: android/ directory not found. Run 'flutter create .' first.", file=sys.stderr)
+        sys.exit(1)
+
+    write_text(os.path.join(MAIN_DIR, "AndroidManifest.xml"), ANDROID_MANIFEST)
+    write_text(os.path.join(RES_DIR, "xml", "file_paths.xml"), FILE_PATHS_XML)
+    clean_old_kotlin_activities()
+    write_text(os.path.join(KOTLIN_PKG_DIR, "BuildMonitorService.kt"), BUILD_MONITOR_SERVICE_KT)
+    write_text(os.path.join(KOTLIN_PKG_DIR, "MainActivity.kt"), MAIN_ACTIVITY_KT)
+    setup_icons()
+    setup_signing()
+    print("Android platform configuration completed successfully.")
+
+
+if __name__ == "__main__":
+    main()
