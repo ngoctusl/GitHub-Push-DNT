@@ -25,6 +25,7 @@ class BuildsScreen extends StatefulWidget {
 
 class _BuildsScreenState extends State<BuildsScreen> {
   String _filter = 'all'; // all, running, success, failure
+  final Set<int> _rerunningIds = <int>{};
 
   Future<void> _copyErrorForAi(WorkflowRunInfo run) async {
     try {
@@ -189,6 +190,38 @@ class _BuildsScreenState extends State<BuildsScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _rerunBuild(WorkflowRunInfo run) async {
+    final parts = run.repoFullName.split('/');
+    if (parts.length != 2) return;
+    setState(() => _rerunningIds.add(run.id));
+    try {
+      await widget.api.rerunRunSmart(
+        parts[0],
+        parts[1],
+        run.id,
+        isCancelled: run.conclusion == 'cancelled',
+      );
+      await widget.monitor.refreshRepo(run.repoFullName, silentFirstLoad: false);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đã gửi lệnh chạy lại build #${run.runNumber}!'),
+          backgroundColor: const Color(0xFF15803D),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Không thể chạy lại build: $e'),
+          backgroundColor: const Color(0xFFB91C1C),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _rerunningIds.remove(run.id));
+    }
   }
 
   Future<void> _cancelRunning(WorkflowRunInfo run) async {
@@ -767,6 +800,28 @@ class _BuildsScreenState extends State<BuildsScreen> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _rerunningIds.contains(r.id) ? null : () => _rerunBuild(r),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: _rerunningIds.contains(r.id)
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.replay, size: 16),
+                label: Text(
+                  _rerunningIds.contains(r.id) ? 'Đang gửi lệnh chạy lại...' : 'Chạy lại (Re-run)',
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+              ),
             ),
           ],
         ],

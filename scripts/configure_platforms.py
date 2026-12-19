@@ -776,6 +776,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.FileObserver
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -798,6 +799,59 @@ class MainActivity : FlutterActivity() {
     private val notifReqCode = 20261
     private var methodChannel: MethodChannel? = null
     private var pendingOpenTab: String? = null
+    private val watcherHandler = Handler(Looper.getMainLooper())
+    private var downloadObserver: FileObserver? = null
+    private var lastZipEventMs: Long = 0L
+    private var watcherRunning: Boolean = false
+
+    private val watcherHeartbeat = object : Runnable {
+        override fun run() {
+            if (!watcherRunning) return
+            try {
+                methodChannel?.invokeMethod("nativeBackgroundTick", "heartbeat")
+            } catch (_: Exception) {}
+            watcherHandler.postDelayed(this, 15_000L)
+        }
+    }
+
+    private fun startSilentInProcessWatcher() {
+        if (watcherRunning) return
+        watcherRunning = true
+        watcherHandler.removeCallbacks(watcherHeartbeat)
+        watcherHandler.postDelayed(watcherHeartbeat, 15_000L)
+        try {
+            downloadObserver?.stopWatching()
+            val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (dlDir != null && dlDir.exists()) {
+                val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.CREATE
+                @Suppress("DEPRECATION")
+                val obs = object : FileObserver(dlDir.absolutePath, mask) {
+                    override fun onEvent(event: Int, path: String?) {
+                        if (path == null || !path.lowercase().endsWith(".zip")) return
+                        val now = System.currentTimeMillis()
+                        if (now - lastZipEventMs < 600L) return
+                        lastZipEventMs = now
+                        watcherHandler.postDelayed({
+                            try {
+                                methodChannel?.invokeMethod("nativeBackgroundTick", "file_event")
+                            } catch (_: Exception) {}
+                        }, 450L)
+                    }
+                }
+                obs.startWatching()
+                downloadObserver = obs
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun stopSilentInProcessWatcher() {
+        watcherRunning = false
+        watcherHandler.removeCallbacks(watcherHeartbeat)
+        try {
+            downloadObserver?.stopWatching()
+        } catch (_: Exception) {}
+        downloadObserver = null
+    }
 
     private fun captureOpenTab(intent: Intent?) {
         val apkPath = intent?.getStringExtra("install_apk_path")
@@ -869,28 +923,22 @@ class MainActivity : FlutterActivity() {
                     result.success(getCurrentNetworkType())
                 }
                 "startMonitorService" -> {
-                    val title = call.argument<String>("title") ?: "Đang theo dõi GitHub Actions"
-                    val body = call.argument<String>("body") ?: "Chờ kết quả build & release..."
-                    val intent = Intent(this, BuildMonitorService::class.java).apply {
-                        putExtra(BuildMonitorService.EXTRA_TITLE, title)
-                        putExtra(BuildMonitorService.EXTRA_BODY, body)
-                    }
-                    try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            startForegroundService(intent)
-                        } else {
-                            startService(intent)
-                        }
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.success(false)
-                    }
-                }
-                "stopMonitorService" -> {
+                    // Zero permanent watcher notification: stop any legacy foreground service & run silent in-process observer
                     try {
                         stopService(Intent(this, BuildMonitorService::class.java))
-                    } catch (_: Exception) {
-                    }
+                        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        mgr.cancel(BuildMonitorService.NOTIF_ID_SERVICE)
+                    } catch (_: Exception) {}
+                    startSilentInProcessWatcher()
+                    result.success(true)
+                }
+                "stopMonitorService" -> {
+                    stopSilentInProcessWatcher()
+                    try {
+                        stopService(Intent(this, BuildMonitorService::class.java))
+                        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        mgr.cancel(BuildMonitorService.NOTIF_ID_SERVICE)
+                    } catch (_: Exception) {}
                     result.success(true)
                 }
                 "installApk" -> {

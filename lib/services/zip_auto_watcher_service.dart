@@ -1107,6 +1107,23 @@ class ZipAutoWatcherService extends ChangeNotifier {
     }
 
     try {
+      final runningBeforePush = monitor.runsForRepo(targetRepo.fullName).where((r) => r.isRunning).toList();
+      if (runningBeforePush.isNotEmpty) {
+        final activeRun = runningBeforePush.first;
+        final est = monitor.estimateBuildProgress(targetRepo.fullName, activeRun);
+        final note = est.percent < 20
+            ? 'Đã tự hủy build cũ #${activeRun.runNumber} (${est.percent}%) để đẩy bản mới'
+            : 'Lưu ý: Build cũ #${activeRun.runNumber} (${est.percent}%) vẫn đang chạy — đang đẩy bản mới';
+        await nativeBridge.showAlertNotification(
+          id: (targetRepo.fullName.hashCode.abs() % 80000) + 1000,
+          title: targetRepo.name,
+          body: note,
+          status: 'building',
+          isError: false,
+          openTab: 'projects',
+          progress: 0,
+        );
+      }
       await monitor.cancelEarlyRunningBuilds(targetRepo.fullName, maxPercent: 20);
       final verTag = item.detectedVersion != null ? 'v${item.detectedVersion} ' : '';
       await api.atomicPushFiles(

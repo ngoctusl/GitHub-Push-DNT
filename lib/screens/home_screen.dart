@@ -311,6 +311,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _handleConfirmPushPending(PendingZipUpdate item) async {
+    final matched = item.matchedRepo;
+    if (matched != null) {
+      final running = _monitor.runsForRepo(matched.fullName).where((r) => r.isRunning).toList();
+      if (running.isNotEmpty) {
+        final activeRun = running.first;
+        final est = _monitor.estimateBuildProgress(matched.fullName, activeRun);
+        final cancelNote = est.percent < 20
+            ? 'Bản cũ đang dưới 20% nên sẽ tự hủy để chạy bản mới.'
+            : 'GitHub sẽ tạo bản build mới từ đầu (bản cũ vẫn chạy song song).';
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Dự án đang có build chạy'),
+            content: Text(
+              '${matched.name} đang chạy build #${activeRun.runNumber} (${est.percent}% • ${est.elapsedLabel}).\n\n$cancelNote\n\nBạn vẫn muốn đẩy bản mới lên ngay?',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Đợi build xong')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Vẫn đẩy lên')),
+            ],
+          ),
+        );
+        if (ok != true) return;
+      }
+    }
     try {
       await _zipWatcher.pushPendingUpdate(item);
       if (!mounted) return;
@@ -457,7 +482,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ),
                       FilledButton(
-                        onPressed: () => _updater.installDownloadedUpdate(),
+                        onPressed: () async {
+                          if (_monitor.activeRunningCount > 0) {
+                            final ok = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                title: const Text('Đang có tiến độ build chạy'),
+                                content: Text(
+                                  'Hiện đang có ${_monitor.activeRunningCount} dự án đang build. Cài bản cập nhật ứng dụng sẽ tạm khởi động lại app (GitHub Actions vẫn chạy bình thường trên máy chủ).\n\nBạn muốn cài ngay hay đợi?',
+                                ),
+                                actions: [
+                                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Để sau')),
+                                  FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Cài ngay')),
+                                ],
+                              ),
+                            );
+                            if (ok != true) return;
+                          }
+                          _updater.installDownloadedUpdate();
+                        },
                         style: FilledButton.styleFrom(
                           backgroundColor: const Color(0xFF15803D),
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),

@@ -434,6 +434,33 @@ class _PushScreenState extends State<PushScreen> {
       if (proceed != true) return;
     }
 
+    // Remind user if this repo currently has an active running build
+    final runningBuilds = widget.monitor.runsForRepo(repo.fullName).where((r) => r.isRunning).toList();
+    if (runningBuilds.isNotEmpty) {
+      final activeRun = runningBuilds.first;
+      final est = widget.monitor.estimateBuildProgress(repo.fullName, activeRun);
+      final cancelNote = est.percent < 20
+          ? 'Bản cũ đang dưới 20% nên sẽ tự hủy để chạy bản mới.'
+          : 'GitHub sẽ tạo bản build mới từ đầu (bản cũ vẫn chạy song song).';
+      final proceedRunning = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Dự án đang có build chạy'),
+          content: Text(
+            '${repo.name} đang chạy build #${activeRun.runNumber} (${est.percent}% • ${est.elapsedLabel}).\n\n$cancelNote\n\nBạn vẫn muốn đẩy bản cập nhật ngay bây giờ?',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Đợi build xong')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Vẫn đẩy lên'),
+            ),
+          ],
+        ),
+      );
+      if (proceedRunning != true) return;
+    }
+
     setState(() {
       _isPushing = true;
       _pushDone = 0;

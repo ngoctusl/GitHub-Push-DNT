@@ -652,6 +652,27 @@ class GitHubApiService {
     _ensureOk(res);
   }
 
+  Future<void> rerunWorkflow(String owner, String repo, int runId) async {
+    final res = await _post(
+      Uri.parse('$_baseUrl/repos/$owner/$repo/actions/runs/$runId/rerun'),
+      headers: _headers,
+    );
+    _ensureOk(res);
+  }
+
+  /// Smart re-run: uses /rerun for cancelled runs, or tries /rerun-failed-jobs with /rerun fallback for failed runs.
+  Future<void> rerunRunSmart(String owner, String repo, int runId, {bool isCancelled = false}) async {
+    if (isCancelled) {
+      await rerunWorkflow(owner, repo, runId);
+      return;
+    }
+    try {
+      await rerunFailedJobs(owner, repo, runId);
+    } catch (_) {
+      await rerunWorkflow(owner, repo, runId);
+    }
+  }
+
 
   Future<ReleaseInfo?> getLatestRelease(String owner, String repo) async {
     final res = await _get(
