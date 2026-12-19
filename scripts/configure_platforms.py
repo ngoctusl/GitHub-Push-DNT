@@ -442,6 +442,55 @@ def setup_icons():
     print("Generated mipmap launcher icons from assets/icon.png")
 
 
+
+def patch_pub_cache_plugins():
+    """Patch legacy pub-cache Android plugins for Flutter 3.50+ / AGP 9+ (compileSdk >= 36 & proguard)."""
+    pub_cache = os.environ.get("PUB_CACHE") or os.path.join(os.path.expanduser("~"), ".pub-cache")
+    hosted = os.path.join(pub_cache, "hosted", "pub.dev")
+    if not os.path.isdir(hosted):
+        return
+
+    def _bump_sdk(m):
+        prefix, val = m.group(1), int(m.group(2))
+        return f"{prefix}36" if val < 36 else m.group(0)
+
+    patched = 0
+    for dirpath, _, filenames in os.walk(hosted):
+        for fn in filenames:
+            if fn not in ("build.gradle", "build.gradle.kts"):
+                continue
+            full = os.path.join(dirpath, fn)
+            try:
+                with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+            except Exception:
+                continue
+            new_text = text.replace("proguard-android.txt", "proguard-android-optimize.txt")
+            new_text = re.sub(r"\b(compileSdk(?:Version)?\s*(?:=\s*)?)(\d+)\b", _bump_sdk, new_text)
+            if new_text != text:
+                with open(full, "w", encoding="utf-8") as f:
+                    f.write(new_text)
+                patched += 1
+                print(f"[OK] Patched pub-cache plugin gradle: {full}")
+    print(f"Patched {patched} pub-cache plugin gradle file(s) for compileSdk >= 36 / AGP 9+.")
+
+
+def patch_root_gradle_mirror():
+    """Add Google GCS Maven Central mirror cleanly inside android/build.gradle.kts if present."""
+    root_kts = os.path.join(ANDROID_DIR, "build.gradle.kts")
+    if not os.path.exists(root_kts):
+        return
+    with open(root_kts, "r", encoding="utf-8") as f:
+        rg = f.read()
+    if "maven-central.storage-download.googleapis.com" not in rg and "mavenCentral()" in rg:
+        rg = rg.replace(
+            "mavenCentral()",
+            'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }\n        mavenCentral()',
+        )
+        write_text(root_kts, rg)
+        print("Added Google Maven Central mirror to android/build.gradle.kts")
+
+
 def setup_signing():
     jks_src = os.path.join(ROOT, "keys", "dnt_release.jks")
     jks_dst = os.path.join(APP_DIR, "dnt_release.jks")
@@ -490,6 +539,7 @@ def patch_gradle_kts(path: str):
             src = imports_header + src
 
     src = re.sub(r"minSdk\s*=\s*[^\n]+", "minSdk = 24", src)
+    src = src.replace("proguard-android.txt", "proguard-android-optimize.txt")
     src = re.sub(r"targetSdk\s*=\s*[^\n]+", "targetSdk = 34", src)
 
     if 'create("release")' not in src:
@@ -575,6 +625,8 @@ def main():
     write_text(os.path.join(KOTLIN_PKG_DIR, "BuildMonitorService.kt"), BUILD_MONITOR_SERVICE_KT)
     write_text(os.path.join(KOTLIN_PKG_DIR, "MainActivity.kt"), MAIN_ACTIVITY_KT)
     setup_icons()
+    patch_pub_cache_plugins()
+    patch_root_gradle_mirror()
     setup_signing()
     print("Android platform configuration completed successfully.")
 
