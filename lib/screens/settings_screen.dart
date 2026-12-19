@@ -940,6 +940,43 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     label: const Text('Mở Thông tin ứng dụng (Khóa nền / Thông báo màn khóa)'),
                   ),
                 ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => widget.nativeBridge.openNotificationSettings(),
+                        icon: const Icon(Icons.notifications_active_outlined, size: 17),
+                        label: const Text('Bật thông báo nổi', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: () async {
+                          await widget.nativeBridge.showAlertNotification(
+                            id: 99991,
+                            title: 'GitHub-Push-DNT',
+                            body: 'v${AppVersion.version} • Thông báo đẩy hoạt động tốt!',
+                            status: 'success',
+                            isError: false,
+                            openTab: 'projects',
+                          );
+                        },
+                        icon: const Icon(Icons.send_rounded, size: 17),
+                        label: const Text('Gửi thử thông báo', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Mẹo Redmi K70 / HyperOS: bấm "Bật thông báo nổi" -> bật "Thông báo nổi" & "Màn hình khóa" để thông báo đẩy luôn bật nổi ra ngoài (không bị gom vào More notifications).',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ],
             ),
           ),

@@ -196,6 +196,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.widget.RemoteViews
 import android.os.IBinder
@@ -205,7 +207,7 @@ class BuildMonitorService : Service() {
 
     companion object {
         const val CHANNEL_MONITOR = "dnt_build_monitor_channel"
-        const val CHANNEL_ALERT = "dnt_build_alert_channel"
+        const val CHANNEL_ALERT = "dnt_build_alert_v2"
         const val NOTIF_ID_SERVICE = 9001
         const val EXTRA_TITLE = "title"
         const val EXTRA_BODY = "body"
@@ -224,13 +226,23 @@ class BuildMonitorService : Service() {
                 }
                 manager.createNotificationChannel(monitorChannel)
 
+                val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
                 val alertChannel = NotificationChannel(
                     CHANNEL_ALERT,
-                    "Thông báo Release & Lỗi Build",
+                    "Thông báo đẩy Build & Release",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Thông báo ngay khi dự án Release thành công hoặc Build thất bại"
+                    description = "Thông báo đẩy nổi khi bắt đầu build, hoàn thành Release hoặc gặp lỗi"
                     enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 200, 100, 200)
+                    enableLights(true)
+                    setShowBadge(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setSound(soundUri, audioAttrs)
                 }
                 manager.createNotificationChannel(alertChannel)
             }
@@ -739,10 +751,20 @@ class MainActivity : FlutterActivity() {
             .setCustomContentView(customViews)
             .setCustomBigContentView(customViews)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setOnlyAlertOnce(false)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // Cancel previous state first so HyperOS/Android always triggers a fresh heads-up banner on completion/error
+        if (status == "success" || status == "error") {
+            manager.cancel(id)
+        }
         manager.notify(id, builder.build())
     }
 
