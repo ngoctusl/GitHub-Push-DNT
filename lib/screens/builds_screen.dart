@@ -62,14 +62,16 @@ class _BuildsScreenState extends State<BuildsScreen> {
   }
 
   Future<void> _viewErrorDetail(WorkflowRunInfo run) async {
-    final report = await widget.monitor.fetchFailedRunReport(run);
+    var report = await widget.monitor.fetchFailedRunReport(run);
     if (!mounted) return;
+    bool reloading = false;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (ctx) => DraggableScrollableSheet(
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.85,
         maxChildSize: 0.95,
@@ -87,6 +89,32 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       'Mã lỗi: ${run.repoFullName.split('/').last} #${run.runNumber}',
                       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Tải lại log',
+                    onPressed: reloading
+                        ? null
+                        : () async {
+                            setSheetState(() => reloading = true);
+                            try {
+                              final fresh = await widget.monitor.fetchFailedRunReport(run, forceRefresh: true);
+                              if (ctx.mounted) {
+                                setSheetState(() {
+                                  report = fresh;
+                                  reloading = false;
+                                });
+                              }
+                            } catch (_) {
+                              if (ctx.mounted) setSheetState(() => reloading = false);
+                            }
+                          },
+                    icon: reloading
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh),
                   ),
                   IconButton(
                     onPressed: () => Navigator.pop(ctx),
@@ -157,6 +185,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
               ),
             ],
           ),
+        ),
         ),
       ),
     );

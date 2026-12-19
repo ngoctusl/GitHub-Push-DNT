@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -36,6 +37,7 @@ class GitHubApiService {
   static const Duration _transferTimeout = Duration(seconds: 45);
   final http.Client _client = http.Client();
   String _token;
+  String? lastLogError;
 
   GitHubApiService(this._token);
 
@@ -473,38 +475,137 @@ class GitHubApiService {
         .toList();
   }
 
-  /// Downloads plain-text job logs safely by handling GitHub's 302 redirect
-  /// without leaking Authorization headers to Azure Blob Storage.
-  Future<String> downloadJobLog(String owner, String repo, int jobId) async {
-    final client = http.Client();
-    try {
-      final req = http.Request(
-        'GET',
-        Uri.parse('$_baseUrl/repos/$owner/$repo/actions/jobs/$jobId/logs'),
-      );
-      req.headers.addAll(_headers);
-      req.followRedirects = false;
+  /// Downloads bytes from a GitHub Actions log endpoint (302 -> Azure Blob SAS)
+  /// without ever forwarding Authorization headers to the redirected storage URL.
+  Future<Uint8List?> _downloadRedirectedLogBytes(Uri apiUri, {int maxAttempts = 2}) async {
+    lastLogError = null;
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      final client = http.Client();
+      try {
+        final req = http.Request('GET', apiUri);
+        req.headers.addAll(_headers);
+        req.followRedirects = false;
 
-      final streamed = await client.send(req);
-      if (streamed.statusCode == 301 ||
-          streamed.statusCode == 302 ||
-          streamed.statusCode == 307 ||
-          streamed.statusCode == 308) {
-        final location = streamed.headers['location'];
-        if (location != null && location.isNotEmpty) {
-          final logRes = await _get(Uri.parse(location), headers: const <String, String>{}, timeout: _transferTimeout);
-          if (logRes.statusCode >= 200 && logRes.statusCode < 300) {
-            return utf8.decode(logRes.bodyBytes, allowMalformed: true);
+        final streamed = await client.send(req).timeout(_defaultTimeout);
+        final status = streamed.statusCode;
+
+        if (status == 301 || status == 302 || status == 307 || status == 308) {
+          final location = streamed.headers['location'];
+          await streamed.stream.drain<void>();
+          if (location != null && location.isNotEmpty) {
+            final redirectUri = apiUri.resolve(location);
+            final blobClient = http.Client();
+            try {
+              final logRes = await blobClient.get(
+                redirectUri,
+                headers: const <String, String>{
+                  'User-Agent': 'GitHub-Push-DNT/1.0',
+                  'Accept': '*/*',
+                },
+              ).timeout(_transferTimeout);
+              if (logRes.statusCode >= 200 && logRes.statusCode < 300 && logRes.bodyBytes.isNotEmpty) {
+                return logRes.bodyBytes;
+              }
+              lastLogError = 'Azure log HTTP ${logRes.statusCode}';
+            } finally {
+              blobClient.close();
+            }
+          } else {
+            lastLogError = 'Redirect thiếu Location (HTTP $status)';
+          }
+        } else if (status >= 200 && status < 300) {
+          final direct = await http.Response.fromStream(streamed).timeout(_transferTimeout);
+          if (direct.bodyBytes.isNotEmpty) {
+            return direct.bodyBytes;
+          }
+          lastLogError = 'Log trống (HTTP $status)';
+        } else {
+          await streamed.stream.drain<void>();
+          if (status == 403) {
+            lastLogError = 'HTTP 403 — Token thiếu quyền đọc Actions/workflow';
+            break;
+          } else if (status == 410) {
+            lastLogError = 'HTTP 410 — Log build đã hết hạn trên GitHub';
+            break;
+          } else {
+            lastLogError = 'GitHub log API HTTP $status';
+          }
+        }
+      } catch (e) {
+        lastLogError = 'Lỗi kết nối tải log: $e';
+      } finally {
+        client.close();
+      }
+
+      if (attempt < maxAttempts) {
+        await Future<void>.delayed(const Duration(milliseconds: 2200));
+      }
+    }
+    return null;
+  }
+
+  /// Downloads plain-text job logs safely with retry for post-failure flush lag.
+  Future<String> downloadJobLog(String owner, String repo, int jobId) async {
+    final bytes = await _downloadRedirectedLogBytes(
+      Uri.parse('$_baseUrl/repos/$owner/$repo/actions/jobs/$jobId/logs'),
+      maxAttempts: 2,
+    );
+    if (bytes == null || bytes.isEmpty) return '';
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
+  /// Fallback: downloads the full workflow run logs ZIP and extracts failed job text logs.
+  Future<String> downloadRunLogsFallback(
+    String owner,
+    String repo,
+    int runId, {
+    List<String> preferredJobNames = const <String>[],
+  }) async {
+    final bytes = await _downloadRedirectedLogBytes(
+      Uri.parse('$_baseUrl/repos/$owner/$repo/actions/runs/$runId/logs'),
+      maxAttempts: 1,
+    );
+    if (bytes == null || bytes.isEmpty) return '';
+    try {
+      final archive = ZipDecoder().decodeBytes(bytes);
+      final txtFiles = archive.files
+          .where((f) => f.isFile && f.name.toLowerCase().endsWith('.txt'))
+          .toList();
+      if (txtFiles.isEmpty) return '';
+
+      final normalizedPreferred = preferredJobNames
+          .map((n) => n.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ''))
+          .where((n) => n.isNotEmpty)
+          .toList();
+
+      // Prefer top-level job summary logs (no '/') matching failed job names
+      final topLevel = txtFiles.where((f) => !f.name.contains('/')).toList();
+      final candidates = topLevel.isNotEmpty ? topLevel : txtFiles;
+
+      final matched = <ArchiveFile>[];
+      if (normalizedPreferred.isNotEmpty) {
+        for (final f in candidates) {
+          final norm = f.name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '');
+          if (normalizedPreferred.any((p) => norm.contains(p))) {
+            matched.add(f);
           }
         }
       }
-      final direct = await http.Response.fromStream(streamed);
-      if (direct.statusCode >= 200 && direct.statusCode < 300) {
-        return utf8.decode(direct.bodyBytes, allowMalformed: true);
+      final chosen = matched.isNotEmpty ? matched : candidates;
+      final sb = StringBuffer();
+      for (final f in chosen.take(3)) {
+        final content = f.content;
+        if (content is List<int>) {
+          final text = utf8.decode(content, allowMalformed: true).trim();
+          if (text.isNotEmpty) {
+            sb.writeln(text);
+          }
+        }
       }
+      return sb.toString().trim();
+    } catch (e) {
+      lastLogError = 'Lỗi giải nén ZIP log: $e';
       return '';
-    } finally {
-      client.close();
     }
   }
 

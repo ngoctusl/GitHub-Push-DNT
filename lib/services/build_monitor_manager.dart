@@ -502,8 +502,11 @@ class BuildMonitorManager extends ChangeNotifier {
   }
 
   Future<FailedRunReport> fetchFailedRunReport(WorkflowRunInfo run, {bool forceRefresh = false}) async {
-    if (!forceRefresh && _failedReports.containsKey(run.id)) {
-      return _failedReports[run.id]!;
+    final cached = _failedReports[run.id];
+    if (!forceRefresh &&
+        cached != null &&
+        !cached.rawErrorExcerpt.startsWith('Không có dữ liệu log')) {
+      return cached;
     }
     _loadingReportIds.add(run.id);
     notifyListeners();
@@ -530,21 +533,50 @@ class BuildMonitorManager extends ChangeNotifier {
         }
       }
 
+      // Fallback: if per-job log endpoint returned empty, download & extract run logs ZIP
+      if (jobLogs.isEmpty) {
+        final zipLogText = await api.downloadRunLogsFallback(
+          owner,
+          repo,
+          run.id,
+          preferredJobNames: targetJobs.map((j) => j.name).toList(),
+        );
+        if (zipLogText.isNotEmpty) {
+          final fallbackId = targetJobs.isNotEmpty ? targetJobs.first.id : run.id;
+          final fallbackTitle = targetJobs.isNotEmpty ? targetJobs.first.name : run.name;
+          jobLogs[fallbackId] = zipLogText;
+          rawBuffer.writeln('=== $fallbackTitle ===');
+          rawBuffer.writeln(ErrorLogExtractor.extractErrorExcerpt(zipLogText, maxChars: 6000));
+          rawBuffer.writeln('');
+        }
+      }
+
+      final diagReason = api.lastLogError;
       final aiPrompt = ErrorLogExtractor.buildAiFixPrompt(
         run: run,
         failedJobs: failedJobs,
         jobLogs: jobLogs,
+        logErrorReason: diagReason,
       );
+
+      final emptyFallback = (diagReason != null && diagReason.isNotEmpty)
+          ? 'Không có dữ liệu log chi tiết từ GitHub Actions ($diagReason).'
+          : 'Không có dữ liệu log chi tiết từ GitHub Actions.';
 
       final report = FailedRunReport(
         run: run,
         failedJobs: failedJobs,
         aiReadyPrompt: aiPrompt,
         rawErrorExcerpt: rawBuffer.toString().trim().isEmpty
-            ? 'Không có dữ liệu log chi tiết từ GitHub Actions.'
+            ? emptyFallback
             : rawBuffer.toString().trim(),
       );
-      _failedReports[run.id] = report;
+      // Never permanently cache an empty-log report so user retries actually re-fetch!
+      if (jobLogs.isNotEmpty) {
+        _failedReports[run.id] = report;
+      } else {
+        _failedReports.remove(run.id);
+      }
       return report;
     } finally {
       _loadingReportIds.remove(run.id);

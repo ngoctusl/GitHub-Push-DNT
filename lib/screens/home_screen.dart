@@ -66,7 +66,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     };
     _nativeBridge.onOpenTab = (tab) {
       if (tab == 'projects' && mounted) {
-        setState(() => _tabIndex = 1);
+        setState(() => _tabIndex = 0);
       }
     };
     _nativeBridge.onNativeBackgroundTick = (reason) {
@@ -113,7 +113,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _token = savedToken;
       _api.updateToken(savedToken);
       if (pendingTab == 'projects') {
-        _tabIndex = 1;
+        _tabIndex = 0;
       }
     } else {
       _tabIndex = 2;
@@ -291,7 +291,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {
         _selectedRepo = newRepo;
-        _tabIndex = 1;
+        _tabIndex = 0;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -314,7 +314,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       await _zipWatcher.pushPendingUpdate(item);
       if (!mounted) return;
-      setState(() => _tabIndex = 1);
+      setState(() => _tabIndex = 0);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Đã đẩy ${item.matchedRepo?.name ?? ""} lên GitHub! Đang theo dõi Release...'),
@@ -350,6 +350,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     final pages = <Widget>[
+      BuildsScreen(
+        api: _api,
+        monitor: _monitor,
+        nativeBridge: _nativeBridge,
+        selectedRepo: _selectedRepo,
+      ),
       PushScreen(
         api: _api,
         storage: _storage,
@@ -363,13 +369,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onRepoSelected: _handleSelectRepo,
         onBranchSelected: (b) => setState(() => _selectedBranch = b),
         onRefreshRepos: _loadUserAndRepos,
-        onSwitchToBuilds: () => setState(() => _tabIndex = 1),
-      ),
-      BuildsScreen(
-        api: _api,
-        monitor: _monitor,
-        nativeBridge: _nativeBridge,
-        selectedRepo: _selectedRepo,
+        onSwitchToBuilds: () => setState(() => _tabIndex = 0),
       ),
       SettingsScreen(
         currentUser: _currentUser,
@@ -569,11 +569,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             selectedIndex: _tabIndex,
             onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
             destinations: [
-              const NavigationDestination(
-                icon: Icon(Icons.cloud_upload_outlined),
-                selectedIcon: Icon(Icons.cloud_upload),
-                label: 'Đẩy lên',
-              ),
               NavigationDestination(
                 icon: Badge(
                   isLabelVisible: running > 0,
@@ -586,6 +581,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: const Icon(Icons.rocket_launch),
                 ),
                 label: 'Dự án',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.cloud_upload_outlined),
+                selectedIcon: Icon(Icons.cloud_upload),
+                label: 'Đẩy lên',
               ),
               const NavigationDestination(
                 icon: Icon(Icons.settings_outlined),

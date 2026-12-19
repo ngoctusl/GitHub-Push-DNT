@@ -207,6 +207,7 @@ class ErrorLogExtractor {
     required WorkflowRunInfo run,
     required List<WorkflowJobInfo> failedJobs,
     required Map<int, String> jobLogs,
+    String? logErrorReason,
   }) {
     final sb = StringBuffer();
     sb.writeln('Build GitHub Actions bị LỖI, hãy chỉ rõ file/dòng lỗi, sửa dứt điểm và tăng phiên bản:');
@@ -222,7 +223,8 @@ class ErrorLogExtractor {
 
     sb.writeln('```text');
     if (jobLogs.isEmpty) {
-      sb.writeln('(Không tải được log — kiểm tra quyền workflow của token.)');
+      final detail = (logErrorReason != null && logErrorReason.isNotEmpty) ? ' ($logErrorReason)' : '';
+      sb.writeln('(Không tải được log$detail — kiểm tra quyền repo/workflow/actions của token.)');
     } else {
       final perJobBudget = (1600 ~/ jobLogs.length).clamp(800, 1600);
       for (final entry in jobLogs.entries) {
