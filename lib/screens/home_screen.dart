@@ -9,7 +9,6 @@ import '../services/storage_service.dart';
 import '../services/zip_auto_watcher_service.dart';
 import 'builds_screen.dart';
 import 'push_screen.dart';
-import 'repo_browser_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -57,6 +56,11 @@ class _HomeScreenState extends State<HomeScreen> {
       nativeBridge: _nativeBridge,
       monitor: _monitor,
     );
+    _nativeBridge.onOpenTab = (tab) {
+      if (tab == 'projects' && mounted) {
+        setState(() => _tabIndex = 1);
+      }
+    };
     _bootstrap();
   }
 
@@ -78,10 +82,14 @@ class _HomeScreenState extends State<HomeScreen> {
       await _monitor.init();
       await _zipWatcher.init();
     } else {
-      _tabIndex = 3;
+      _tabIndex = 2;
       await _zipWatcher.init();
     }
     await _updater.init();
+    final pendingTab = await _nativeBridge.consumePendingOpenTab();
+    if (pendingTab == 'projects' && _api.hasToken) {
+      _tabIndex = 1;
+    }
     if (mounted) {
       setState(() => _initialized = true);
     }
@@ -107,6 +115,8 @@ class _HomeScreenState extends State<HomeScreen> {
       picked ??= repos.isNotEmpty ? repos.first : null;
 
       _zipWatcher.updateRepos(repos);
+      // Automatically monitor ALL GitHub projects
+      _monitor.syncAllRepos(repos.map((r) => r.fullName).toList());
 
       if (!mounted) return;
       setState(() {
@@ -168,7 +178,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _currentUser = null;
       _repos = <GitHubRepo>[];
       _selectedRepo = null;
-      _tabIndex = 3;
+      _tabIndex = 2;
     });
   }
 
@@ -318,12 +328,6 @@ class _HomeScreenState extends State<HomeScreen> {
         monitor: _monitor,
         nativeBridge: _nativeBridge,
         selectedRepo: _selectedRepo,
-      ),
-      RepoBrowserScreen(
-        api: _api,
-        monitor: _monitor,
-        selectedRepo: _selectedRepo,
-        selectedBranch: _selectedBranch,
       ),
       SettingsScreen(
         currentUser: _currentUser,
@@ -508,12 +512,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   label: Text('$running'),
                   child: const Icon(Icons.rocket_launch),
                 ),
-                label: 'Release & Lỗi',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.folder_outlined),
-                selectedIcon: Icon(Icons.folder),
-                label: 'Thư mục',
+                label: 'Dự án',
               ),
               const NavigationDestination(
                 icon: Icon(Icons.settings_outlined),

@@ -481,6 +481,14 @@ class GitHubApiService {
     _ensureOk(res);
   }
 
+  Future<void> cancelWorkflowRun(String owner, String repo, int runId) async {
+    final res = await http.post(
+      Uri.parse('$_baseUrl/repos/$owner/$repo/actions/runs/$runId/cancel'),
+      headers: _headers,
+    );
+    _ensureOk(res);
+  }
+
   Future<ReleaseInfo?> getLatestRelease(String owner, String repo) async {
     final res = await http.get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/releases/latest'),

@@ -701,25 +701,11 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       icon: const Icon(Icons.notification_add_outlined),
                       label: const Text('Gửi thông báo thử nghiệm'),
                     ),
-                    if (widget.monitor.watchedRepos.isNotEmpty) ...[
-                      const Divider(height: 22),
-                      const Text(
-                        'Các dự án đang bật theo dõi:',
-                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                      ),
-                      const SizedBox(height: 6),
-                      for (final fullName in widget.monitor.watchedRepos)
-                        ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.visibility, size: 18),
-                          title: Text(fullName, style: const TextStyle(fontSize: 13)),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.close, size: 18),
-                            onPressed: () => widget.monitor.unwatchRepo(fullName),
-                          ),
-                        ),
-                    ],
+                    const SizedBox(height: 8),
+                    Text(
+                      'Tự động theo dõi tất cả ${widget.monitor.watchedRepos.length} dự án trên tài khoản GitHub và gửi thông báo khi có bản cập nhật hoàn thành hoặc lỗi (chạm thông báo mở thẳng tab Dự án).',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
                   ],
                 ),
               ),

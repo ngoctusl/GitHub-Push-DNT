@@ -155,6 +155,7 @@ class BuildMonitorService : Service() {
 
         val openIntent = Intent(this, MainActivity::class.java).apply {
             this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_tab", "projects")
         }
         val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -210,16 +211,40 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private val channelName = "com.dnt.github_push_dnt/native"
     private val notifReqCode = 20261
+    private var methodChannel: MethodChannel? = null
+    private var pendingOpenTab: String? = null
+
+    private fun captureOpenTab(intent: Intent?) {
+        val tab = intent?.getStringExtra("open_tab")
+        if (!tab.isNullOrEmpty()) {
+            pendingOpenTab = tab
+            methodChannel?.invokeMethod("openTab", tab)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         BuildMonitorService.ensureChannels(this)
+        captureOpenTab(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureOpenTab(intent)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler { call, result ->
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        methodChannel = ch
+        ch.setMethodCallHandler { call, result ->
             when (call.method) {
+                "consumePendingOpenTab" -> {
+                    val tab = pendingOpenTab
+                    pendingOpenTab = null
+                    result.success(tab)
+                }
                 "requestNotificationPermission" -> {
                     val granted = requestNotifPermissionIfNeeded()
                     result.success(granted)
@@ -229,7 +254,8 @@ class MainActivity : FlutterActivity() {
                     val title = call.argument<String>("title") ?: "GitHub Push - DNT"
                     val body = call.argument<String>("body") ?: ""
                     val isError = call.argument<Boolean>("isError") ?: false
-                    showAlertNotification(id, title, body, isError)
+                    val openTab = call.argument<String>("openTab") ?: "projects"
+                    showAlertNotification(id, title, body, isError, openTab)
                     result.success(true)
                 }
                 "startMonitorService" -> {
@@ -343,10 +369,11 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
-    private fun showAlertNotification(id: Int, title: String, body: String, isError: Boolean) {
+    private fun showAlertNotification(id: Int, title: String, body: String, isError: Boolean, openTab: String = "projects") {
         BuildMonitorService.ensureChannels(this)
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_tab", openTab)
         }
         val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

@@ -3,6 +3,29 @@ import 'package:flutter/services.dart';
 class NativeBridgeService {
   static const MethodChannel _channel = MethodChannel('com.dnt.github_push_dnt/native');
 
+  void Function(String tab)? onOpenTab;
+
+  NativeBridgeService() {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'openTab') {
+        final tab = call.arguments?.toString() ?? '';
+        if (tab.isNotEmpty) {
+          onOpenTab?.call(tab);
+        }
+      }
+      return null;
+    });
+  }
+
+  Future<String?> consumePendingOpenTab() async {
+    try {
+      final res = await _channel.invokeMethod<String>('consumePendingOpenTab');
+      return (res != null && res.isNotEmpty) ? res : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> requestNotificationPermission() async {
     try {
       final res = await _channel.invokeMethod<bool>('requestNotificationPermission');
@@ -43,6 +66,7 @@ class NativeBridgeService {
     required String title,
     required String body,
     bool isError = false,
+    String openTab = 'projects',
   }) async {
     try {
       await _channel.invokeMethod('showAlertNotification', {
@@ -50,6 +74,7 @@ class NativeBridgeService {
         'title': title,
         'body': body,
         'isError': isError,
+        'openTab': openTab,
       });
     } catch (_) {}
   }

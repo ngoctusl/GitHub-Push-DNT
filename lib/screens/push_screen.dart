@@ -1,9 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+import '../core/app_version.dart';
 import '../core/models.dart';
 import '../services/build_monitor_manager.dart';
 import '../services/github_api_service.dart';
@@ -62,6 +64,8 @@ class _PushScreenState extends State<PushScreen> {
   String _pushStageText = '';
   String? _lastZipPath;
   String? _lastZipName;
+  String? _zipCheckLevel; // 'ok', 'warning', 'danger'
+  String? _zipCheckMessage;
 
   @override
   void dispose() {
@@ -129,6 +133,8 @@ class _PushScreenState extends State<PushScreen> {
     setState(() {
       _isAnalyzing = true;
       _sourceLabel = 'Gói ZIP: $zipName';
+      _zipCheckLevel = null;
+      _zipCheckMessage = null;
     });
 
     try {
@@ -243,6 +249,67 @@ class _PushScreenState extends State<PushScreen> {
         return a.repoPath.compareTo(b.repoPath);
       });
 
+      // Verify ZIP project identity & version against target GitHub repo
+      String? checkLevel;
+      String? checkMsg;
+      try {
+        String? localName;
+        String? localVer;
+        if (mappedLocal.containsKey('pubspec.yaml')) {
+          final txt = utf8.decode(mappedLocal['pubspec.yaml']!, allowMalformed: true);
+          localName = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true).firstMatch(txt)?.group(1)?.trim();
+          localVer = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:\+[0-9]+)?)', multiLine: true).firstMatch(txt)?.group(1)?.trim();
+        } else if (mappedLocal.containsKey('manifest.json')) {
+          final txt = utf8.decode(mappedLocal['manifest.json']!, allowMalformed: true);
+          localName = RegExp(r'"name"\s*:\s*"([^"]+)"').firstMatch(txt)?.group(1)?.trim();
+          localVer = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(txt)?.group(1)?.trim();
+        } else if (mappedLocal.containsKey('package.json')) {
+          final txt = utf8.decode(mappedLocal['package.json']!, allowMalformed: true);
+          localName = RegExp(r'"name"\s*:\s*"([^"]+)"').firstMatch(txt)?.group(1)?.trim();
+          localVer = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(txt)?.group(1)?.trim();
+        }
+
+        String? remoteName;
+        String? remoteVer;
+        if (remoteShas.containsKey('pubspec.yaml')) {
+          final rTxt = await widget.api.getFileTextContent(repo.owner, repo.name, widget.selectedBranch, 'pubspec.yaml');
+          remoteName = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true).firstMatch(rTxt)?.group(1)?.trim();
+          remoteVer = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:\+[0-9]+)?)', multiLine: true).firstMatch(rTxt)?.group(1)?.trim();
+        } else if (remoteShas.containsKey('manifest.json')) {
+          final rTxt = await widget.api.getFileTextContent(repo.owner, repo.name, widget.selectedBranch, 'manifest.json');
+          remoteName = RegExp(r'"name"\s*:\s*"([^"]+)"').firstMatch(rTxt)?.group(1)?.trim();
+          remoteVer = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(rTxt)?.group(1)?.trim();
+        } else if (remoteShas.containsKey('package.json')) {
+          final rTxt = await widget.api.getFileTextContent(repo.owner, repo.name, widget.selectedBranch, 'package.json');
+          remoteName = RegExp(r'"name"\s*:\s*"([^"]+)"').firstMatch(rTxt)?.group(1)?.trim();
+          remoteVer = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(rTxt)?.group(1)?.trim();
+        }
+
+        final nameMismatch = localName != null &&
+            remoteName != null &&
+            ZipAutoWatcherService.normalizeSlug(localName) != ZipAutoWatcherService.normalizeSlug(remoteName);
+
+        if (nameMismatch) {
+          checkLevel = 'danger';
+          checkMsg = 'CẢNH BÁO NHẦM DỰ ÁN: Trong ZIP là "$localName" nhưng Repo đang chọn là "$remoteName" (${repo.name})!';
+        } else if (localVer != null && remoteVer != null) {
+          final cmp = AppVersion.compareVersions(localVer, remoteVer);
+          if (cmp > 0) {
+            checkLevel = 'ok';
+            checkMsg = 'Đúng dự án & đúng bản cập nhật mới: v$remoteVer -> v$localVer';
+          } else if (cmp == 0) {
+            checkLevel = 'warning';
+            checkMsg = 'Cảnh báo: Bản ZIP (v$localVer) trùng phiên bản hiện tại trên GitHub (v$remoteVer).';
+          } else {
+            checkLevel = 'danger';
+            checkMsg = 'CẢNH BÁO BẢN CŨ: Bản ZIP (v$localVer) THẤP HƠN bản đang có trên GitHub (v$remoteVer)!';
+          }
+        } else if (localVer != null) {
+          checkLevel = 'ok';
+          checkMsg = 'Phát hiện phiên bản v$localVer trong ZIP.';
+        }
+      } catch (_) {}
+
       final baseName = p.basenameWithoutExtension(zipName);
       if (_commitController.text.trim().isEmpty) {
         _commitController.text = 'Cập nhật từ $baseName';
@@ -250,6 +317,8 @@ class _PushScreenState extends State<PushScreen> {
 
       setState(() {
         _stagedFiles = staged;
+        _zipCheckLevel = checkLevel;
+        _zipCheckMessage = checkMsg;
         _isAnalyzing = false;
       });
     } catch (e) {
@@ -274,6 +343,8 @@ class _PushScreenState extends State<PushScreen> {
       _lastZipPath = null;
       _lastZipName = null;
       _sourceLabel = 'Chọn ${result.files.length} tệp lẻ';
+      _zipCheckLevel = null;
+      _zipCheckMessage = null;
     });
 
     try {
@@ -342,6 +413,27 @@ class _PushScreenState extends State<PushScreen> {
       return;
     }
 
+    if ((_zipCheckLevel == 'danger' || _zipCheckLevel == 'warning') && _zipCheckMessage != null) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(
+            _zipCheckLevel == 'danger' ? 'Cảnh báo nhầm bản / dự án!' : 'Xác nhận phiên bản ZIP',
+          ),
+          content: Text('$_zipCheckMessage\n\nBạn có chắc vẫn muốn đẩy gói ZIP này lên ${repo.name} không?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy bỏ')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Vẫn đẩy lên'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true) return;
+    }
+
     setState(() {
       _isPushing = true;
       _pushDone = 0;
@@ -390,6 +482,8 @@ class _PushScreenState extends State<PushScreen> {
         _sourceLabel = '';
         _lastZipPath = null;
         _lastZipName = null;
+        _zipCheckLevel = null;
+        _zipCheckMessage = null;
       });
 
       final extra = cleanupNote != null ? ' • $cleanupNote' : '';
@@ -909,11 +1003,58 @@ class _PushScreenState extends State<PushScreen> {
                             : () => setState(() {
                                   _stagedFiles = <StagedFile>[];
                                   _sourceLabel = '';
+                                  _zipCheckLevel = null;
+                                  _zipCheckMessage = null;
                                 }),
                         child: const Text('Xóa danh sách'),
                       ),
                     ],
                   ),
+                  if (_zipCheckMessage != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: (_zipCheckLevel == 'danger'
+                                ? const Color(0xFFDC2626)
+                                : (_zipCheckLevel == 'warning'
+                                    ? const Color(0xFFD97706)
+                                    : const Color(0xFF15803D)))
+                            .withAlpha(28),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: _zipCheckLevel == 'danger'
+                              ? const Color(0xFFDC2626)
+                              : (_zipCheckLevel == 'warning'
+                                  ? const Color(0xFFD97706)
+                                  : const Color(0xFF15803D)),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _zipCheckLevel == 'ok'
+                                ? Icons.verified_outlined
+                                : Icons.warning_amber_rounded,
+                            size: 20,
+                            color: _zipCheckLevel == 'danger'
+                                ? const Color(0xFFDC2626)
+                                : (_zipCheckLevel == 'warning'
+                                    ? const Color(0xFFD97706)
+                                    : const Color(0xFF15803D)),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _zipCheckMessage!,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,

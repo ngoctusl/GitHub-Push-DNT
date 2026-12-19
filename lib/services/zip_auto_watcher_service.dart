@@ -320,7 +320,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
     final pubBytes = files['pubspec.yaml'];
     if (pubBytes != null) {
       final text = utf8.decode(pubBytes, allowMalformed: true);
-      final m = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)', multiLine: true)
+      final m = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:\+[0-9]+)?)', multiLine: true)
           .firstMatch(text);
       if (m != null) return m.group(1);
     }
@@ -828,20 +828,40 @@ class ZipAutoWatcherService extends ChangeNotifier {
               matchedRepo.defaultBranch,
               'pubspec.yaml',
             );
-            final mVer = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)', multiLine: true)
+            final mVer = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:\+[0-9]+)?)', multiLine: true)
                 .firstMatch(remotePub);
             remoteVersion = mVer?.group(1);
 
-            if (customRuleMatch == null) {
-              final mRemName = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true)
-                  .firstMatch(remotePub);
-              final localInternal = _extractInternalProjectName(mapped);
-              if (mRemName != null && localInternal != null) {
-                if (normalizeSlug(mRemName.group(1)!) != normalizeSlug(localInternal)) {
-                  pubspecNameConflict = true;
-                }
+            final mRemName = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true)
+                .firstMatch(remotePub);
+            final localInternal = _extractInternalProjectName(mapped);
+            if (mRemName != null && localInternal != null) {
+              if (normalizeSlug(mRemName.group(1)!) != normalizeSlug(localInternal)) {
+                pubspecNameConflict = true;
               }
             }
+          } catch (_) {}
+        } else if (remoteShas.containsKey('manifest.json') && mapped.containsKey('manifest.json')) {
+          try {
+            final remoteMan = await api.getFileTextContent(
+              matchedRepo.owner,
+              matchedRepo.name,
+              matchedRepo.defaultBranch,
+              'manifest.json',
+            );
+            final mVer = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(remoteMan);
+            remoteVersion = mVer?.group(1);
+          } catch (_) {}
+        } else if (remoteShas.containsKey('package.json') && mapped.containsKey('package.json')) {
+          try {
+            final remotePkg = await api.getFileTextContent(
+              matchedRepo.owner,
+              matchedRepo.name,
+              matchedRepo.defaultBranch,
+              'package.json',
+            );
+            final mVer = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(remotePkg);
+            remoteVersion = mVer?.group(1);
           } catch (_) {}
         }
 
@@ -870,19 +890,26 @@ class ZipAutoWatcherService extends ChangeNotifier {
           await storage.addProcessedZipSignature(sig);
           return false;
         }
-        if (detectedVersion != null &&
-            remoteVersion != null &&
-            detectedVersion != remoteVersion &&
-            !AppVersion.isNewer(detectedVersion, remoteVersion)) {
-          _processed.add(sig);
-          await storage.addProcessedZipSignature(sig);
-          return false;
+        bool sameVersionWarning = false;
+        if (detectedVersion != null && remoteVersion != null) {
+          final cmp = AppVersion.compareVersions(detectedVersion, remoteVersion);
+          if (cmp < 0) {
+            // ZIP is strictly older than GitHub -> skip automatically
+            _processed.add(sig);
+            await storage.addProcessedZipSignature(sig);
+            return false;
+          }
+          if (cmp == 0) {
+            sameVersionWarning = true;
+          }
         }
 
-        final safeForAuto = outcome.highConfidence && !pubspecNameConflict;
+        final safeForAuto = outcome.highConfidence && !pubspecNameConflict && !sameVersionWarning;
         final reasonText = pubspecNameConflict
-            ? 'Cảnh báo: tên pubspec.yaml khác nhau — hãy kiểm tra lại!'
-            : outcome.reason;
+            ? 'Cảnh báo: tên dự án trong mã nguồn khác với Repo — hãy kiểm tra lại!'
+            : (sameVersionWarning
+                ? 'Cảnh báo: ZIP trùng phiên bản v$detectedVersion đang có trên GitHub!'
+                : outcome.reason);
 
         final pending = PendingZipUpdate(
           signature: sig,

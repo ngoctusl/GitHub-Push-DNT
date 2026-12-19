@@ -256,6 +256,12 @@ class ReleaseInfo {
     return null;
   }
 
+  ReleaseAssetInfo? get primaryDownloadAsset {
+    final apk = apkAsset;
+    if (apk != null) return apk;
+    return assets.isNotEmpty ? assets.first : null;
+  }
+
   factory ReleaseInfo.fromJson(Map<String, dynamic> json) {
     final list = <ReleaseAssetInfo>[];
     if (json['assets'] is List) {

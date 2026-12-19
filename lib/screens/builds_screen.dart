@@ -49,6 +49,18 @@ class _BuildsScreenState extends State<BuildsScreen> {
     }
   }
 
+  Future<void> _copyDirectDownloadLink(ReleaseAssetInfo asset) async {
+    await Clipboard.setData(ClipboardData(text: asset.downloadUrl));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Đã copy link tải trực tiếp: ${asset.name}'),
+        backgroundColor: const Color(0xFF15803D),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
   Future<void> _viewErrorDetail(WorkflowRunInfo run) async {
     final report = await widget.monitor.fetchFailedRunReport(run);
     if (!mounted) return;
@@ -149,21 +161,21 @@ class _BuildsScreenState extends State<BuildsScreen> {
     );
   }
 
-  Future<void> _rerunFailed(WorkflowRunInfo run) async {
+  Future<void> _cancelRunning(WorkflowRunInfo run) async {
     final parts = run.repoFullName.split('/');
     if (parts.length != 2) return;
     try {
-      await widget.api.rerunFailedJobs(parts[0], parts[1], run.id);
-      await widget.monitor.trackFreshPush(run.repoFullName);
+      await widget.api.cancelWorkflowRun(parts[0], parts[1], run.id);
+      await widget.monitor.refreshRepo(run.repoFullName, silentFirstLoad: false);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Đã gửi lệnh chạy lại workflow bị lỗi!')),
+        SnackBar(content: Text('Đã gửi lệnh hủy build #${run.runNumber}.')),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Không thể chạy lại: $e'),
+          content: Text('Không hủy được build: $e'),
           backgroundColor: const Color(0xFFB91C1C),
         ),
       );
@@ -186,7 +198,25 @@ class _BuildsScreenState extends State<BuildsScreen> {
       animation: widget.monitor,
       builder: (context, _) {
         final watched = widget.monitor.watchedRepos;
-        final runs = widget.monitor.allRuns.where((r) {
+        final all = widget.monitor.allRuns;
+
+        // Strictly keep ONLY 1 latest run (highest runNumber) per watched project
+        final latestByRepo = <String, WorkflowRunInfo>{};
+        for (final r in all) {
+          final existing = latestByRepo[r.repoFullName];
+          if (existing == null || r.runNumber > existing.runNumber) {
+            latestByRepo[r.repoFullName] = r;
+          }
+        }
+
+        final latestList = latestByRepo.values.toList()
+          ..sort((a, b) {
+            final ta = a.updatedAt ?? a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+            final tb = b.updatedAt ?? b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+            return tb.compareTo(ta);
+          });
+
+        final runs = latestList.where((r) {
           if (_filter == 'running') return r.isRunning;
           if (_filter == 'success') return r.isSuccess;
           if (_filter == 'failure') return r.isFailure;
@@ -224,7 +254,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                             child: Text(
                               widget.monitor.activeRunningCount > 0
                                   ? 'Đang theo dõi ${widget.monitor.activeRunningCount} build chạy ngầm'
-                                  : 'Đang theo dõi ${watched.length} dự án',
+                                  : 'Tự động theo dõi tất cả ${watched.length} dự án',
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                             ),
                           ),
@@ -235,16 +265,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                           ),
                         ],
                       ),
-                      if (widget.selectedRepo != null &&
-                          !watched.contains(widget.selectedRepo!.fullName)) ...[
-                        const SizedBox(height: 8),
-                        FilledButton.tonalIcon(
-                          onPressed: () =>
-                              widget.monitor.watchRepo(widget.selectedRepo!.fullName),
-                          icon: const Icon(Icons.visibility_outlined),
-                          label: Text('Theo dõi ${widget.selectedRepo!.name}'),
-                        ),
-                      ],
+
                     ],
                   ),
                 ),
@@ -279,12 +300,12 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       ),
                       const SizedBox(height: 12),
                       const Text(
-                        'Chưa có tiến trình GitHub Actions nào',
+                        'Chưa có dự án nào đang theo dõi',
                         style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                       ),
                       const SizedBox(height: 6),
                       const Text(
-                        'Khi bạn đẩy code lên hoặc bấm theo dõi 1 repo, trạng thái Release thành công / lỗi sẽ hiện tại đây.',
+                        'Khi bạn đẩy code lên hoặc bấm theo dõi 1 dự án, phiên bản mới nhất của dự án đó sẽ hiện tại đây.',
                         textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 13),
                       ),
@@ -329,6 +350,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
     }
 
     final latestRelease = widget.monitor.latestReleaseFor(run.repoFullName);
+    final downloadAsset = latestRelease?.primaryDownloadAsset;
     final loadingLog = widget.monitor.isLoadingReport(run.id);
 
     return Card(
@@ -379,22 +401,48 @@ class _BuildsScreenState extends State<BuildsScreen> {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
-            if (run.isSuccess && latestRelease != null && latestRelease.tagName.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  const Icon(Icons.new_releases_outlined, size: 16, color: Color(0xFF15803D)),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Bản Release mới nhất: ${latestRelease.tagName}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF15803D),
+
+            if (run.isRunning) ...[
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () => _cancelRunning(run),
+                icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                label: const Text('Hủy build'),
+              ),
+            ],
+
+            if (run.isSuccess && latestRelease != null) ...[
+              if (latestRelease.tagName.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Icon(Icons.new_releases_outlined, size: 16, color: Color(0xFF15803D)),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Bản Release mới nhất: ${latestRelease.tagName}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF15803D),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (downloadAsset != null) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    onPressed: () => _copyDirectDownloadLink(downloadAsset),
+                    icon: const Icon(Icons.link, size: 18),
+                    label: Text(
+                      'Copy link tải trực tiếp (${latestRelease.tagName.isNotEmpty ? latestRelease.tagName : downloadAsset.name})',
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ],
 
             if (run.isFailure) ...[
@@ -420,24 +468,13 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 ),
               ),
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: loadingLog ? null : () => _viewErrorDetail(run),
-                      icon: const Icon(Icons.terminal, size: 18),
-                      label: const Text('Xem chi tiết lỗi'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => _rerunFailed(run),
-                      icon: const Icon(Icons.replay, size: 18),
-                      label: const Text('Chạy lại'),
-                    ),
-                  ),
-                ],
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: loadingLog ? null : () => _viewErrorDetail(run),
+                  icon: const Icon(Icons.terminal, size: 18),
+                  label: const Text('Xem chi tiết lỗi'),
+                ),
               ),
             ],
           ],
