@@ -492,7 +492,7 @@ class GitHubApiService {
           streamed.statusCode == 308) {
         final location = streamed.headers['location'];
         if (location != null && location.isNotEmpty) {
-          final logRes = await _get(Uri.parse(location));
+          final logRes = await _get(Uri.parse(location), headers: const <String, String>{}, timeout: _transferTimeout);
           if (logRes.statusCode >= 200 && logRes.statusCode < 300) {
             return utf8.decode(logRes.bodyBytes, allowMalformed: true);
           }

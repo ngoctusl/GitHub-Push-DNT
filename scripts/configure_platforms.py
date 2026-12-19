@@ -331,6 +331,13 @@ import androidx.core.app.NotificationCompat
 
 class BuildMonitorService : Service() {
 
+    data class UnifiedEntry(
+        val title: String,
+        val body: String,
+        val status: String,
+        val progress: Int = -1
+    )
+
     companion object {
         const val CHANNEL_MONITOR = "dnt_build_monitor_channel"
         const val CHANNEL_ALERT = "dnt_build_alert_v3"
@@ -341,13 +348,6 @@ class BuildMonitorService : Service() {
         const val NOTIF_ID_SERVICE = 9001
         const val NOTIF_ID_HEADSUP = 9002
         const val NOTIF_ID_UPDATE_READY = 88888
-
-        data class UnifiedEntry(
-            val title: String,
-            val body: String,
-            val status: String,
-            val progress: Int = -1
-        )
 
         val unifiedAlerts = LinkedHashMap<Int, UnifiedEntry>()
         @Volatile
