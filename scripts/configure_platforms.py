@@ -95,6 +95,42 @@ FILE_PATHS_XML = """<?xml version="1.0" encoding="utf-8"?>
 </paths>
 """
 
+IC_STAT_UPLOAD_XML = """<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,16h6v-6h4l-7,-7 -7,7h4v6zM5,18h14v2H5v-2z" />
+</vector>
+"""
+
+IC_STAT_DONE_XML = """<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z" />
+</vector>
+"""
+
+IC_STAT_ERROR_XML = """<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM13,17h-2v-2h2v2zM13,13h-2V7h2v6z" />
+</vector>
+"""
+
 BUILD_MONITOR_SERVICE_KT = """package com.dnt.github_push_dnt
 
 import android.app.Notification
@@ -106,6 +142,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -144,6 +185,74 @@ class BuildMonitorService : Service() {
                 manager.createNotificationChannel(alertChannel)
             }
         }
+
+        fun statusColor(status: String): Int = when (status) {
+            "building" -> 0xFF2563EB.toInt()
+            "error" -> 0xFFDC2626.toInt()
+            else -> 0xFF16A34A.toInt()
+        }
+
+        fun statusSmallIcon(status: String): Int = when (status) {
+            "building" -> R.drawable.ic_stat_upload
+            "error" -> R.drawable.ic_stat_error
+            else -> R.drawable.ic_stat_done
+        }
+
+        fun createStatusBadgeBitmap(status: String): Bitmap {
+            val size = 128
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = statusColor(status)
+                style = Paint.Style.FILL
+            }
+            canvas.drawCircle(size / 2f, size / 2f, size * 0.46f, bgPaint)
+
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.STROKE
+                strokeWidth = 11f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+
+            when (status) {
+                "building" -> {
+                    // Blue circular badge with crisp white Upload arrow + tray
+                    val arrow = Path().apply {
+                        moveTo(64f, 82f)
+                        lineTo(64f, 36f)
+                        moveTo(44f, 54f)
+                        lineTo(64f, 34f)
+                        lineTo(84f, 54f)
+                        moveTo(40f, 94f)
+                        lineTo(88f, 94f)
+                    }
+                    canvas.drawPath(arrow, strokePaint)
+                }
+                "error" -> {
+                    // Red circular badge with crisp white Error X
+                    val cross = Path().apply {
+                        moveTo(42f, 42f)
+                        lineTo(86f, 86f)
+                        moveTo(86f, 42f)
+                        lineTo(42f, 86f)
+                    }
+                    canvas.drawPath(cross, strokePaint)
+                }
+                else -> {
+                    // Green circular badge with crisp white Checkmark (chữ V)
+                    val check = Path().apply {
+                        moveTo(36f, 66f)
+                        lineTo(56f, 86f)
+                        lineTo(94f, 44f)
+                    }
+                    canvas.drawPath(check, strokePaint)
+                }
+            }
+            return bmp
+        }
     }
 
     override fun onCreate() {
@@ -170,7 +279,9 @@ class BuildMonitorService : Service() {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_MONITOR)
             .setContentTitle(title)
             .setContentText(body)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(statusSmallIcon("building"))
+            .setLargeIcon(createStatusBadgeBitmap("building"))
+            .setColor(statusColor("building"))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(pendingIntent)
@@ -194,6 +305,7 @@ MAIN_ACTIVITY_KT = """package com.dnt.github_push_dnt
 import android.Manifest
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -258,8 +370,9 @@ class MainActivity : FlutterActivity() {
                     val title = call.argument<String>("title") ?: "GitHub Push - DNT"
                     val body = call.argument<String>("body") ?: ""
                     val isError = call.argument<Boolean>("isError") ?: false
+                    val status = call.argument<String>("status") ?: if (isError) "error" else "success"
                     val openTab = call.argument<String>("openTab") ?: "projects"
-                    showAlertNotification(id, title, body, isError, openTab)
+                    showAlertNotification(id, title, body, status, openTab)
                     result.success(true)
                 }
                 "startMonitorService" -> {
@@ -529,7 +642,7 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
-    private fun showAlertNotification(id: Int, title: String, body: String, isError: Boolean, openTab: String = "projects") {
+    private fun showAlertNotification(id: Int, title: String, body: String, status: String, openTab: String = "projects") {
         BuildMonitorService.ensureChannels(this)
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -543,19 +656,15 @@ class MainActivity : FlutterActivity() {
         val pendingIntent = PendingIntent.getActivity(this, id, openIntent, pendingFlags)
 
         val builder = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(BuildMonitorService.statusSmallIcon(status))
+            .setLargeIcon(BuildMonitorService.createStatusBadgeBitmap(status))
+            .setColor(BuildMonitorService.statusColor(status))
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-
-        if (isError) {
-            builder.setColor(0xFFDC2626.toInt())
-        } else {
-            builder.setColor(0xFF16A34A.toInt())
-        }
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(id, builder.build())
@@ -808,6 +917,9 @@ def main():
 
     write_text(os.path.join(MAIN_DIR, "AndroidManifest.xml"), ANDROID_MANIFEST)
     write_text(os.path.join(RES_DIR, "xml", "file_paths.xml"), FILE_PATHS_XML)
+    write_text(os.path.join(RES_DIR, "drawable", "ic_stat_upload.xml"), IC_STAT_UPLOAD_XML)
+    write_text(os.path.join(RES_DIR, "drawable", "ic_stat_done.xml"), IC_STAT_DONE_XML)
+    write_text(os.path.join(RES_DIR, "drawable", "ic_stat_error.xml"), IC_STAT_ERROR_XML)
     clean_old_kotlin_activities()
     write_text(os.path.join(KOTLIN_PKG_DIR, "BuildMonitorService.kt"), BUILD_MONITOR_SERVICE_KT)
     write_text(os.path.join(KOTLIN_PKG_DIR, "MainActivity.kt"), MAIN_ACTIVITY_KT)

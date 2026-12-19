@@ -66,14 +66,17 @@ class NativeBridgeService {
     required String title,
     required String body,
     bool isError = false,
+    String? status,
     String openTab = 'projects',
   }) async {
+    final effectiveStatus = status ?? (isError ? 'error' : 'success');
     try {
       await _channel.invokeMethod('showAlertNotification', {
         'id': id,
         'title': title,
         'body': body,
-        'isError': isError,
+        'isError': isError || effectiveStatus == 'error',
+        'status': effectiveStatus,
         'openTab': openTab,
       });
     } catch (_) {}

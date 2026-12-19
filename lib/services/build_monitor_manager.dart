@@ -118,9 +118,13 @@ class BuildMonitorManager extends ChangeNotifier {
   Future<void> trackFreshPush(String fullName) async {
     await nativeBridge.requestNotificationPermission();
     await watchRepo(fullName, triggerImmediate: false);
+    final repoName = fullName.split('/').last;
+    final currentVer = _latestReleaseByRepo[fullName]?.tagName;
     await nativeBridge.startMonitorService(
-      title: 'Đang theo dõi build: ${fullName.split('/').last}',
-      body: 'Sẽ báo ngay khi cập nhật hoàn thành hoặc gặp lỗi.',
+      title: repoName,
+      body: (currentVer != null && currentVer.isNotEmpty)
+          ? '$currentVer → Bản mới'
+          : 'Đang khởi chạy bản build mới...',
     );
     _serviceRunning = true;
     notifyListeners();
@@ -162,6 +166,18 @@ class BuildMonitorManager extends ChangeNotifier {
     return m != null ? 'v${m.group(1)}' : null;
   }
 
+  static String _formatVersionTransition(String? currentVer, String targetVer) {
+    final cur = (currentVer ?? '').trim();
+    final tgt = targetVer.trim();
+    if (cur.isNotEmpty && cur != tgt) {
+      return '$cur → $tgt';
+    }
+    if (cur.isNotEmpty) {
+      return tgt;
+    }
+    return 'Mới → $tgt';
+  }
+
   Future<void> refreshRepo(String fullName, {bool silentFirstLoad = false}) async {
     if (!api.hasToken) return;
     final parts = fullName.split('/');
@@ -170,6 +186,13 @@ class BuildMonitorManager extends ChangeNotifier {
     final repo = parts[1];
 
     try {
+      // Ensure we know the current latest release version before building notifications
+      if (!_latestReleaseByRepo.containsKey(fullName)) {
+        final existingRel = await api.getLatestRelease(owner, repo);
+        _latestReleaseByRepo[fullName] = existingRel;
+      }
+      final prevVer = _latestReleaseByRepo[fullName]?.tagName;
+
       // Fetch up to 6 recent runs per project so expanding a project card shows recent builds/errors
       final runs = await api.listWorkflowRuns(owner, repo, perPage: 6);
       if (runs.isEmpty) return;
@@ -190,38 +213,47 @@ class BuildMonitorManager extends ChangeNotifier {
 
         if (!silentFirstLoad) {
           if (latest.isRunning) {
-            final ver = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+            final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+            final transition = _formatVersionTransition(prevVer, targetVer);
             await nativeBridge.showAlertNotification(
               id: latest.id % 100000,
-              title: '$repo $ver: Đang build mới',
-              body: 'Tiến trình #${latest.runNumber} đang đóng gói trên GitHub. Chạm để xem tab Dự án.',
+              title: repo,
+              body: '$transition • Đang build',
+              status: 'building',
               isError: false,
               openTab: 'projects',
             );
           } else if (latest.isSuccess) {
             final rel = await api.getLatestRelease(owner, repo);
             _latestReleaseByRepo[fullName] = rel;
-            final ver = (rel != null && rel.tagName.isNotEmpty)
+            final newVer = (rel != null && rel.tagName.isNotEmpty)
                 ? rel.tagName
                 : (_extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}');
+            final transition = _formatVersionTransition(prevVer, newVer);
             await nativeBridge.showAlertNotification(
               id: latest.id % 100000,
-              title: '$repo $ver: Hoàn thành Release',
-              body: 'Phiên bản $ver đã đóng gói xong! Chạm để mở tab Dự án & copy link tải.',
+              title: repo,
+              body: '$transition • Hoàn thành',
+              status: 'success',
               isError: false,
               openTab: 'projects',
             );
           } else if (latest.isFailure) {
             final report = await fetchFailedRunReport(latest);
-            final ver = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
-            final firstStep = report.failedJobs.isNotEmpty &&
+            final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+            final transition = _formatVersionTransition(prevVer, targetVer);
+            final failedStep = report.failedJobs.isNotEmpty &&
                     report.failedJobs.first.failedSteps.isNotEmpty
-                ? 'Lỗi tại: ${report.failedJobs.first.failedSteps.first}'
-                : 'Chạm để mở tab Dự án & copy mã lỗi cho AI sửa.';
+                ? report.failedJobs.first.failedSteps.first
+                : '';
+            final bodyText = failedStep.isNotEmpty
+                ? '$transition • Lỗi: $failedStep'
+                : '$transition • Build bị lỗi';
             await nativeBridge.showAlertNotification(
               id: latest.id % 100000,
-              title: '$repo $ver: Build bị lỗi',
-              body: firstStep,
+              title: repo,
+              body: bodyText,
+              status: 'error',
               isError: true,
               openTab: 'projects',
             );
@@ -229,7 +261,7 @@ class BuildMonitorManager extends ChangeNotifier {
         }
       }
 
-      if (!_latestReleaseByRepo.containsKey(fullName) || latest.isSuccess) {
+      if (latest.isSuccess) {
         final rel = await api.getLatestRelease(owner, repo);
         _latestReleaseByRepo[fullName] = rel;
       }
@@ -291,11 +323,27 @@ class BuildMonitorManager extends ChangeNotifier {
   Future<void> _syncForegroundServiceState() async {
     final running = allRuns.where((r) => r.isRunning).toList();
     if (running.isNotEmpty) {
-      final names = running.map((r) => r.repoFullName.split('/').last).toSet().join(', ');
-      await nativeBridge.startMonitorService(
-        title: 'Đang theo dõi ${running.length} dự án đang build',
-        body: 'Dự án: $names',
-      );
+      final first = running.first;
+      final firstRepo = first.repoFullName.split('/').last;
+      if (running.length == 1) {
+        final curVer = _latestReleaseByRepo[first.repoFullName]?.tagName;
+        final targetVer = _extractVersionHint(first.commitMessage) ?? '#${first.runNumber}';
+        await nativeBridge.startMonitorService(
+          title: firstRepo,
+          body: _formatVersionTransition(curVer, targetVer),
+        );
+      } else {
+        final details = running.map((r) {
+          final name = r.repoFullName.split('/').last;
+          final curVer = _latestReleaseByRepo[r.repoFullName]?.tagName;
+          final targetVer = _extractVersionHint(r.commitMessage) ?? '#${r.runNumber}';
+          return '$name (${_formatVersionTransition(curVer, targetVer)})';
+        }).join(' • ');
+        await nativeBridge.startMonitorService(
+          title: '$firstRepo (+${running.length - 1} dự án)',
+          body: details,
+        );
+      }
       _serviceRunning = true;
       notifyListeners();
     } else {

@@ -44,6 +44,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   bool _obscureToken = true;
   bool _savingToken = false;
   bool _waitingForBrowserToken = false;
+  bool _accountExpanded = false;
   bool _permNotif = false;
   bool _permStorage = false;
   bool _permInstall = false;
@@ -55,6 +56,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _tokenCtrl = TextEditingController(text: widget.currentToken);
+    _accountExpanded = widget.currentUser == null;
     _refreshSystemPermissions();
   }
 
@@ -79,6 +81,11 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     super.didUpdateWidget(oldWidget);
     if (oldWidget.currentToken != widget.currentToken && _tokenCtrl.text != widget.currentToken) {
       _tokenCtrl.text = widget.currentToken;
+    }
+    if (oldWidget.currentUser != null && widget.currentUser == null) {
+      _accountExpanded = true;
+    } else if (oldWidget.currentUser == null && widget.currentUser != null) {
+      _accountExpanded = false;
     }
   }
 
@@ -109,7 +116,10 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     setState(() => _waitingForBrowserToken = true);
     final opened = await widget.nativeBridge.openExternalUrl(_githubNewTokenUrl);
     if (!opened && mounted) {
-      setState(() => _waitingForBrowserToken = false);
+      setState(() {
+        _waitingForBrowserToken = false;
+        _accountExpanded = false;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Không mở được trình duyệt trên máy.'),
@@ -173,6 +183,31 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       );
     } finally {
       if (mounted) setState(() => _savingToken = false);
+    }
+  }
+
+  Future<void> _confirmLogout() async {
+    final login = widget.currentUser?.login ?? '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Đăng xuất tài khoản GitHub?'),
+        content: Text(
+          'Bạn chắc chắn muốn ngắt kết nối tài khoản${login.isNotEmpty ? ' @$login' : ''}?\n'
+          'Ứng dụng sẽ tạm dừng đẩy code và theo dõi dự án cho đến khi bạn kết nối lại.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFB91C1C)),
+            child: const Text('Đăng xuất'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await widget.onLogout();
     }
   }
 
@@ -361,138 +396,217 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
-        // GitHub Account & 1-Tap Login Token Card
-        Card(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: Theme.of(context).dividerColor),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
+        // GitHub Account & 1-Tap Login Token Card (collapsed when connected to avoid accidental logout)
+        Builder(
+          builder: (context) {
+            final isConnected = widget.currentUser != null;
+            final showExpanded = !isConnected || _accountExpanded;
+            return Card(
+              elevation: 0,
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: Theme.of(context).dividerColor),
+              ),
+              child: AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.key_outlined),
-                    SizedBox(width: 8),
-                    Text(
-                      'Kết nối tài khoản GitHub',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
-                  ],
-                ),
-                if (widget.currentUser != null) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF15803D).withAlpha(24),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.verified_user, color: Color(0xFF15803D)),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                widget.currentUser!.name,
-                                style: const TextStyle(fontWeight: FontWeight.bold),
+                    InkWell(
+                      onTap: isConnected
+                          ? () => setState(() => _accountExpanded = !_accountExpanded)
+                          : null,
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: isConnected
+                                    ? const Color(0xFF15803D).withAlpha(24)
+                                    : const Color(0xFFD97706).withAlpha(24),
+                                borderRadius: BorderRadius.circular(10),
                               ),
-                              Text(
-                                '@${widget.currentUser!.login}',
-                                style: const TextStyle(fontSize: 12),
+                              child: Icon(
+                                isConnected ? Icons.verified_user : Icons.key_outlined,
+                                size: 20,
+                                color: isConnected
+                                    ? const Color(0xFF15803D)
+                                    : const Color(0xFFD97706),
                               ),
-                            ],
-                          ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Kết nối tài khoản GitHub',
+                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    isConnected
+                                        ? 'Đã kết nối • @${widget.currentUser!.login}'
+                                        : 'Chưa kết nối — chạm để nhập mã hoặc đăng nhập nhanh',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: isConnected
+                                          ? const Color(0xFF16A34A)
+                                          : const Color(0xFFD97706),
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (isConnected)
+                              Icon(
+                                _accountExpanded ? Icons.expand_less : Icons.expand_more,
+                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              ),
+                          ],
                         ),
-                        TextButton(
-                          onPressed: widget.onLogout,
-                          child: const Text('Đăng xuất'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: _savingToken ? null : _openGitHubLoginForToken,
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                      backgroundColor: const Color(0xFF1E3A8A),
-                    ),
-                    icon: const Icon(Icons.login),
-                    label: Text(
-                      widget.currentUser == null
-                          ? 'Đăng nhập GitHub lấy mã nhanh'
-                          : 'Lấy mã GitHub mới',
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(90),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    _waitingForBrowserToken
-                        ? 'Đang chờ bạn copy mã trên GitHub...\n1. Đăng nhập GitHub trên trình duyệt.\n2. Kéo xuống cuối bấm "Generate token" rồi bấm Copy.\n3. Quay lại app này -> tự động kết nối!'
-                        : 'Cách nhanh nhất: Bấm nút xanh ở trên -> trình duyệt mở sẵn trang tích đủ quyền (repo + workflow) -> bấm Generate token -> Copy -> quay lại app sẽ tự dán và đăng nhập.',
-                    style: const TextStyle(fontSize: 12, height: 1.4),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _tokenCtrl,
-                  obscureText: _obscureToken,
-                  decoration: InputDecoration(
-                    labelText: 'Mã kết nối GitHub (ghp_...)',
-                    hintText: 'Tự động điền sau khi copy hoặc dán thủ công',
-                    border: const OutlineInputBorder(),
-                    suffixIcon: IconButton(
-                      icon: Icon(_obscureToken ? Icons.visibility : Icons.visibility_off),
-                      onPressed: () => setState(() => _obscureToken = !_obscureToken),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: _savingToken
-                          ? null
-                          : () => _tryAutoConnectFromClipboard(manualTrigger: true),
-                      icon: const Icon(Icons.content_paste_go, size: 18),
-                      label: const Text('Dán & Kết nối'),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: _savingToken ? null : () => _submitToken(),
-                        icon: _savingToken
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                              )
-                            : const Icon(Icons.save_outlined),
-                        label: Text(_savingToken ? 'Đang kiểm tra...' : 'Lưu mã'),
                       ),
                     ),
+                    if (showExpanded)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (isConnected) ...[
+                              const Divider(height: 1),
+                              const SizedBox(height: 12),
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF15803D).withAlpha(24),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.verified_user, color: Color(0xFF15803D)),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            widget.currentUser!.name,
+                                            style: const TextStyle(fontWeight: FontWeight.bold),
+                                          ),
+                                          Text(
+                                            '@${widget.currentUser!.login}',
+                                            style: const TextStyle(fontSize: 12),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    TextButton(
+                                      onPressed: _confirmLogout,
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: const Color(0xFFEF4444),
+                                      ),
+                                      child: const Text('Đăng xuất'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton.icon(
+                                onPressed: _savingToken ? null : _openGitHubLoginForToken,
+                                style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(vertical: 13),
+                                  backgroundColor: const Color(0xFF1E3A8A),
+                                ),
+                                icon: const Icon(Icons.login),
+                                label: Text(
+                                  isConnected
+                                      ? 'Lấy mã GitHub mới'
+                                      : 'Đăng nhập GitHub lấy mã nhanh',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .surfaceContainerHighest
+                                    .withAlpha(90),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                _waitingForBrowserToken
+                                    ? 'Đang chờ bạn copy mã trên GitHub...\n1. Đăng nhập GitHub trên trình duyệt.\n2. Kéo xuống cuối bấm "Generate token" rồi bấm Copy.\n3. Quay lại app này -> tự động kết nối!'
+                                    : 'Cách nhanh nhất: Bấm nút xanh ở trên -> trình duyệt mở sẵn trang tích đủ quyền (repo + workflow) -> bấm Generate token -> Copy -> quay lại app sẽ tự dán và đăng nhập.',
+                                style: const TextStyle(fontSize: 12, height: 1.4),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _tokenCtrl,
+                              obscureText: _obscureToken,
+                              decoration: InputDecoration(
+                                labelText: 'Mã kết nối GitHub (ghp_...)',
+                                hintText: 'Tự động điền sau khi copy hoặc dán thủ công',
+                                border: const OutlineInputBorder(),
+                                suffixIcon: IconButton(
+                                  icon: Icon(
+                                    _obscureToken ? Icons.visibility : Icons.visibility_off,
+                                  ),
+                                  onPressed: () =>
+                                      setState(() => _obscureToken = !_obscureToken),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                OutlinedButton.icon(
+                                  onPressed: _savingToken
+                                      ? null
+                                      : () => _tryAutoConnectFromClipboard(manualTrigger: true),
+                                  icon: const Icon(Icons.content_paste_go, size: 18),
+                                  label: const Text('Dán & Kết nối'),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: FilledButton.icon(
+                                    onPressed: _savingToken ? null : () => _submitToken(),
+                                    icon: _savingToken
+                                        ? const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: Colors.white,
+                                            ),
+                                          )
+                                        : const Icon(Icons.save_outlined),
+                                    label: Text(_savingToken ? 'Đang kiểm tra...' : 'Lưu mã'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
         const SizedBox(height: 12),
 
