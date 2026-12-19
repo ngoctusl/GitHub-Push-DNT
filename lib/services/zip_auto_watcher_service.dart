@@ -92,6 +92,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   List<GitHubRepo> _repos = <GitHubRepo>[];
   DateTime? _lastEmptyRepoFetchAt;
   Set<String> _processed = <String>{};
+  final Map<String, DateTime> _failedPushCooldown = <String, DateTime>{};
   final List<PendingZipUpdate> _pendingUpdates = <PendingZipUpdate>[];
 
   ZipAutoWatcherService({
@@ -1096,6 +1097,21 @@ class ZipAutoWatcherService extends ChangeNotifier {
     final targetRepo = overrideRepo ?? item.matchedRepo;
     if (targetRepo == null) return;
 
+    // Never push/notify an empty diff, and avoid spamming failed ZIPs on every 15s tick
+    if (item.changedCount <= 0) {
+      _processed.add(item.signature);
+      await storage.addProcessedZipSignature(item.signature);
+      _pendingUpdates.removeWhere((u) => u.signature == item.signature);
+      notifyListeners();
+      return;
+    }
+    if (isAutoMode) {
+      final lastFail = _failedPushCooldown[item.signature];
+      if (lastFail != null && DateTime.now().difference(lastFail) < const Duration(minutes: 5)) {
+        return;
+      }
+    }
+
     item.isPushing = true;
     notifyListeners();
 
@@ -1106,6 +1122,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
       );
     }
 
+    final notifId = (targetRepo.fullName.hashCode.abs() % 80000) + 1000;
     try {
       final runningBeforePush = monitor.runsForRepo(targetRepo.fullName).where((r) => r.isRunning).toList();
       final verPrefix = item.detectedVersion != null ? 'v${item.detectedVersion} • ' : '';
@@ -1117,10 +1134,10 @@ class ZipAutoWatcherService extends ChangeNotifier {
             ? 'Đã hủy build cũ #${activeRun.runNumber} (${est.percent}%) • Đang đẩy ${item.changedCount} tệp...'
             : 'Build cũ #${activeRun.runNumber} (${est.percent}%) vẫn chạy • Đang đẩy ${item.changedCount} tệp...';
       } else {
-        pushNoticeBody = '${verPrefix}Phát hiện ZIP mới • Đang đẩy ${item.changedCount} tệp lên GitHub...';
+        pushNoticeBody = '${verPrefix}Đang đẩy ${item.changedCount} tệp lên GitHub...';
       }
       await nativeBridge.showAlertNotification(
-        id: (targetRepo.fullName.hashCode.abs() % 80000) + 1000,
+        id: notifId,
         title: monitor.displayNameFor(targetRepo.fullName),
         body: pushNoticeBody,
         status: 'building',
@@ -1138,6 +1155,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
         commitMessage: '${isAutoMode ? "Tự động cập nhật" : "Cập nhật"} $verTag(${item.zipName})',
       );
 
+      _failedPushCooldown.remove(item.signature);
       _processed.add(item.signature);
       await storage.addProcessedZipSignature(item.signature);
       _pendingUpdates.removeWhere((u) => u.signature == item.signature);
@@ -1156,6 +1174,21 @@ class ZipAutoWatcherService extends ChangeNotifier {
       if (cleanupNote != null && cleanupNote.isNotEmpty) {
         lastScanStatus = 'Đã đẩy ${targetRepo.name} (${item.changedCount} tệp, $cleanupNote).';
       }
+    } catch (e) {
+      // Prevent stuck 0% "Phát hiện ZIP mới.." card & stop 15s re-push spam for 5 minutes
+      _failedPushCooldown[item.signature] = DateTime.now();
+      final shortErr = e.toString().replaceAll('\n', ' ').trim();
+      final clippedErr = shortErr.length > 90 ? '${shortErr.substring(0, 90)}...' : shortErr;
+      lastScanStatus = 'Đẩy ${targetRepo.name} thất bại: $clippedErr';
+      await nativeBridge.showAlertNotification(
+        id: notifId,
+        title: monitor.displayNameFor(targetRepo.fullName),
+        body: 'Đẩy ZIP thất bại • $clippedErr',
+        status: 'error',
+        isError: true,
+        openTab: 'projects',
+      );
+      if (!isAutoMode) rethrow;
     } finally {
       item.isPushing = false;
       notifyListeners();

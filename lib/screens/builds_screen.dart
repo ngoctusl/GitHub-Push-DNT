@@ -600,7 +600,12 @@ class _BuildsScreenState extends State<BuildsScreen> {
       child: Card(
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: accent.withAlpha(110), width: 1.2),
+          side: BorderSide(
+            color: run.isSuccess
+                ? Theme.of(context).colorScheme.outlineVariant.withAlpha(140)
+                : accent.withAlpha(130),
+            width: run.isSuccess ? 1.0 : 1.3,
+          ),
         ),
         clipBehavior: Clip.antiAlias,
         child: Theme(
@@ -747,29 +752,29 @@ class _BuildsScreenState extends State<BuildsScreen> {
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       colors: [
-                        const Color(0xFF059669).withAlpha(56),
-                        const Color(0xFF16A34A).withAlpha(28),
+                        const Color(0xFF1D4ED8).withAlpha(64),
+                        const Color(0xFF0284C7).withAlpha(34),
                       ],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFF22C55E), width: 1.5),
+                    border: Border.all(color: const Color(0xFF38BDF8), width: 1.5),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          const Icon(Icons.verified_rounded, size: 18, color: Color(0xFF16A34A)),
+                          const Icon(Icons.verified_rounded, size: 18, color: Color(0xFF38BDF8)),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              'Bản thành công mới nhất: ${rel.tagName.isNotEmpty ? rel.tagName : downloadAsset.name}',
+                              'Bản mới nhất: ${rel.tagName.isNotEmpty ? rel.tagName : downloadAsset.name}',
                               style: const TextStyle(
                                 fontWeight: FontWeight.w800,
-                                fontSize: 13,
-                                color: Color(0xFF15803D),
+                                fontSize: 13.5,
+                                color: Color(0xFF7DD3FC),
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -778,7 +783,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF16A34A),
+                              color: const Color(0xFF0284C7),
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: const Text(
@@ -799,13 +804,13 @@ class _BuildsScreenState extends State<BuildsScreen> {
                         child: FilledButton.icon(
                           onPressed: () => _copyDirectDownloadLink(downloadAsset),
                           style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF15803D),
+                            backgroundColor: const Color(0xFF2563EB),
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
                           ),
                           icon: const Icon(Icons.link, size: 18),
                           label: Text(
-                            'Copy link tải trực tiếp (${downloadAsset.name})',
+                            'Copy link tải (${downloadAsset.name})',
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
@@ -856,9 +861,13 @@ class _BuildsScreenState extends State<BuildsScreen> {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(65),
+        color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(55),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: c.withAlpha(70)),
+        border: Border.all(
+          color: (r.isFailure && isLatest) || r.isRunning
+              ? c.withAlpha(110)
+              : Theme.of(context).colorScheme.outlineVariant.withAlpha(90),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -876,7 +885,13 @@ class _BuildsScreenState extends State<BuildsScreen> {
               const SizedBox(width: 6),
               Text(
                 '#${r.runNumber}',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: c),
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12.5,
+                  color: r.isSuccess
+                      ? Theme.of(context).colorScheme.onSurfaceVariant
+                      : c,
+                ),
               ),
               const SizedBox(width: 6),
               Expanded(
@@ -908,7 +923,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                             height: 13,
                             child: CircularProgressIndicator(strokeWidth: 1.8),
                           )
-                        : const Icon(Icons.link_rounded, size: 17, color: Color(0xFF15803D)),
+                        : const Icon(Icons.link_rounded, size: 17, color: Color(0xFF38BDF8)),
                   ),
                 ),
               ],
