@@ -90,19 +90,30 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
+  String? _lastServiceTitle;
+  String? _lastServiceBody;
+
   Future<void> startMonitorService({
     required String title,
     required String body,
+    bool force = false,
   }) async {
+    if (!force && _lastServiceTitle == title && _lastServiceBody == body) {
+      return;
+    }
     try {
       await _channel.invokeMethod('startMonitorService', {
         'title': title,
         'body': body,
       });
+      _lastServiceTitle = title;
+      _lastServiceBody = body;
     } catch (_) {}
   }
 
   Future<void> stopMonitorService() async {
+    _lastServiceTitle = null;
+    _lastServiceBody = null;
     try {
       await _channel.invokeMethod('stopMonitorService');
     } catch (_) {}
@@ -120,6 +131,23 @@ class NativeBridgeService {
         'apkPath': apkPath,
       });
     } catch (_) {}
+  }
+
+  Future<String> getNetworkType() async {
+    try {
+      final res = await _channel.invokeMethod<String>('getNetworkType');
+      return res ?? 'any';
+    } catch (_) {
+      return 'any';
+    }
+  }
+
+  Future<bool> isNetworkAllowed(String policy) async {
+    final type = await getNetworkType();
+    if (type == 'none') return false;
+    if (policy == 'wifi') return type == 'wifi' || type == 'any';
+    if (policy == 'cellular') return type == 'cellular' || type == 'any';
+    return true;
   }
 
   Future<bool> installApk(String filePath) async {

@@ -50,6 +50,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   bool _permInstall = false;
   bool _permBattery = false;
   String _deviceLabel = 'Android';
+  String _networkPolicy = 'any';
+  String _currentNetType = 'any';
 
   @override
   void initState() {
@@ -66,6 +68,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     final install = await widget.nativeBridge.hasInstallPermission();
     final battery = await widget.nativeBridge.hasBatteryOptimizationIgnored();
     final brand = await widget.nativeBridge.getDeviceBrandLabel();
+    final netPolicy = await widget.monitor.storage.getNetworkPolicy();
+    final netType = await widget.nativeBridge.getNetworkType();
     if (!mounted) return;
     setState(() {
       _permNotif = notif;
@@ -73,6 +77,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       _permInstall = install;
       _permBattery = battery;
       _deviceLabel = brand;
+      _networkPolicy = netPolicy;
+      _currentNetType = netType;
     });
   }
 
@@ -976,6 +982,73 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     fontSize: 11.5,
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.wifi_tethering_rounded, color: cs.primary),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Chế độ mạng hoạt động',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: cs.primaryContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        _currentNetType == 'wifi'
+                            ? 'Wi-Fi'
+                            : (_currentNetType == 'cellular' ? '4G/5G' : 'Ngoại tuyến'),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: cs.onPrimaryContainer,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Áp dụng cho tự động đẩy ZIP, theo dõi build nền và tự tải bản cập nhật APK.',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final opt in const [
+                      ('any', 'Cả Wi-Fi & 4G/5G'),
+                      ('wifi', 'Chỉ Wi-Fi'),
+                      ('cellular', 'Chỉ 4G/5G'),
+                    ])
+                      ChoiceChip(
+                        label: Text(opt.$2, style: const TextStyle(fontSize: 12.5)),
+                        selected: _networkPolicy == opt.$1,
+                        onSelected: (sel) async {
+                          if (!sel) return;
+                          await widget.monitor.storage.setNetworkPolicy(opt.$1);
+                          if (!mounted) return;
+                          setState(() => _networkPolicy = opt.$1);
+                        },
+                      ),
+                  ],
                 ),
               ],
             ),

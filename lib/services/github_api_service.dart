@@ -32,9 +32,32 @@ class BranchTreeSnapshot {
 
 class GitHubApiService {
   static const String _baseUrl = 'https://api.github.com';
+  static const Duration _defaultTimeout = Duration(seconds: 20);
+  static const Duration _transferTimeout = Duration(seconds: 45);
+  final http.Client _client = http.Client();
   String _token;
 
   GitHubApiService(this._token);
+
+  void dispose() {
+    _client.close();
+  }
+
+  Future<http.Response> _get(Uri uri, {Map<String, String>? headers, Duration? timeout}) {
+    return _client.get(uri, headers: headers ?? _headers).timeout(timeout ?? _defaultTimeout);
+  }
+
+  Future<http.Response> _post(Uri uri, {Map<String, String>? headers, Object? body, Duration? timeout}) {
+    return _client.post(uri, headers: headers ?? _headers, body: body).timeout(timeout ?? _transferTimeout);
+  }
+
+  Future<http.Response> _put(Uri uri, {Map<String, String>? headers, Object? body, Duration? timeout}) {
+    return _client.put(uri, headers: headers ?? _headers, body: body).timeout(timeout ?? _transferTimeout);
+  }
+
+  Future<http.Response> _patch(Uri uri, {Map<String, String>? headers, Object? body, Duration? timeout}) {
+    return _client.patch(uri, headers: headers ?? _headers, body: body).timeout(timeout ?? _defaultTimeout);
+  }
 
   String get token => _token;
 
@@ -82,7 +105,7 @@ class GitHubApiService {
   }
 
   Future<GitHubUser> getCurrentUser() async {
-    final res = await http.get(Uri.parse('$_baseUrl/user'), headers: _headers);
+    final res = await _get(Uri.parse('$_baseUrl/user'), headers: _headers);
     _ensureOk(res);
     return GitHubUser.fromJson(_decodeBody(res) as Map<String, dynamic>);
   }
@@ -91,7 +114,7 @@ class GitHubApiService {
     final uri = Uri.parse(
       '$_baseUrl/user/repos?sort=pushed&direction=desc&per_page=100&affiliation=owner,collaborator',
     );
-    final res = await http.get(uri, headers: _headers);
+    final res = await _get(uri, headers: _headers);
     _ensureOk(res);
     final list = _decodeBody(res) as List<dynamic>;
     return list
@@ -106,7 +129,7 @@ class GitHubApiService {
     bool isPrivate = false,
     bool autoInit = true,
   }) async {
-    final res = await http.post(
+    final res = await _post(
       Uri.parse('$_baseUrl/user/repos'),
       headers: {..._headers, 'Content-Type': 'application/json'},
       body: jsonEncode({
@@ -121,7 +144,7 @@ class GitHubApiService {
   }
 
   Future<List<String>> listBranches(String owner, String repo) async {
-    final res = await http.get(
+    final res = await _get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/branches?per_page=100'),
       headers: _headers,
     );
@@ -142,7 +165,7 @@ class GitHubApiService {
     String repo,
     String branch,
   ) async {
-    final refRes = await http.get(
+    final refRes = await _get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/git/ref/heads/${Uri.encodeComponent(branch)}'),
       headers: _headers,
     );
@@ -159,7 +182,7 @@ class GitHubApiService {
     final obj = refData['object'] as Map<String, dynamic>;
     final commitSha = (obj['sha'] ?? '').toString();
 
-    final commitRes = await http.get(
+    final commitRes = await _get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/git/commits/$commitSha'),
       headers: _headers,
     );
@@ -168,7 +191,7 @@ class GitHubApiService {
     final treeObj = commitData['tree'] as Map<String, dynamic>;
     final treeSha = (treeObj['sha'] ?? '').toString();
 
-    final treeRes = await http.get(
+    final treeRes = await _get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/git/trees/$treeSha?recursive=1'),
       headers: _headers,
     );
@@ -189,7 +212,7 @@ class GitHubApiService {
   }
 
   Future<String> _createBlob(String owner, String repo, Uint8List bytes) async {
-    final res = await http.post(
+    final res = await _post(
       Uri.parse('$_baseUrl/repos/$owner/$repo/git/blobs'),
       headers: {..._headers, 'Content-Type': 'application/json'},
       body: jsonEncode({
@@ -220,7 +243,7 @@ class GitHubApiService {
     if (existingSha != null && existingSha.isNotEmpty) {
       payload['sha'] = existingSha;
     }
-    final res = await http.put(
+    final res = await _put(
       Uri.parse('$_baseUrl/repos/$owner/$repo/contents/$encodedPath'),
       headers: {..._headers, 'Content-Type': 'application/json'},
       body: jsonEncode(payload),
@@ -247,7 +270,7 @@ class GitHubApiService {
       'sha': sha,
       'branch': branch,
     });
-    final streamed = await req.send();
+    final streamed = await _client.send(req).timeout(_defaultTimeout);
     final res = await http.Response.fromStream(streamed);
     _ensureOk(res);
   }
@@ -259,7 +282,7 @@ class GitHubApiService {
     String path,
   ) async {
     final encodedPath = path.split('/').map(Uri.encodeComponent).join('/');
-    final res = await http.get(
+    final res = await _get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/contents/$encodedPath?ref=${Uri.encodeComponent(branch)}'),
       headers: _headers,
     );
@@ -361,7 +384,7 @@ class GitHubApiService {
     }
 
     onProgress?.call(toUpload.length, toUpload.length, 'Đang tạo Git Tree...');
-    final treeRes = await http.post(
+    final treeRes = await _post(
       Uri.parse('$_baseUrl/repos/$owner/$repo/git/trees'),
       headers: {..._headers, 'Content-Type': 'application/json'},
       body: jsonEncode({
@@ -373,7 +396,7 @@ class GitHubApiService {
     final newTreeSha = ((_decodeBody(treeRes) as Map<String, dynamic>)['sha'] ?? '').toString();
 
     onProgress?.call(toUpload.length, toUpload.length, 'Đang tạo Commit...');
-    final commitRes = await http.post(
+    final commitRes = await _post(
       Uri.parse('$_baseUrl/repos/$owner/$repo/git/commits'),
       headers: {..._headers, 'Content-Type': 'application/json'},
       body: jsonEncode({
@@ -386,7 +409,7 @@ class GitHubApiService {
     final newCommitSha = ((_decodeBody(commitRes) as Map<String, dynamic>)['sha'] ?? '').toString();
 
     onProgress?.call(toUpload.length, toUpload.length, 'Đang cập nhật nhánh $branch...');
-    final patchRes = await http.patch(
+    final patchRes = await _patch(
       Uri.parse('$_baseUrl/repos/$owner/$repo/git/refs/heads/${Uri.encodeComponent(branch)}'),
       headers: {..._headers, 'Content-Type': 'application/json'},
       body: jsonEncode({
@@ -404,7 +427,7 @@ class GitHubApiService {
     String repo, {
     int perPage = 15,
   }) async {
-    final res = await http.get(
+    final res = await _get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/actions/runs?per_page=$perPage'),
       headers: _headers,
     );
@@ -424,7 +447,7 @@ class GitHubApiService {
     String repo,
     int runId,
   ) async {
-    final res = await http.get(
+    final res = await _get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/actions/runs/$runId/jobs?per_page=50'),
       headers: _headers,
     );
@@ -457,7 +480,7 @@ class GitHubApiService {
           streamed.statusCode == 308) {
         final location = streamed.headers['location'];
         if (location != null && location.isNotEmpty) {
-          final logRes = await http.get(Uri.parse(location));
+          final logRes = await _get(Uri.parse(location));
           if (logRes.statusCode >= 200 && logRes.statusCode < 300) {
             return utf8.decode(logRes.bodyBytes, allowMalformed: true);
           }
@@ -474,7 +497,7 @@ class GitHubApiService {
   }
 
   Future<void> rerunFailedJobs(String owner, String repo, int runId) async {
-    final res = await http.post(
+    final res = await _post(
       Uri.parse('$_baseUrl/repos/$owner/$repo/actions/runs/$runId/rerun-failed-jobs'),
       headers: _headers,
     );
@@ -482,7 +505,7 @@ class GitHubApiService {
   }
 
   Future<void> cancelWorkflowRun(String owner, String repo, int runId) async {
-    final res = await http.post(
+    final res = await _post(
       Uri.parse('$_baseUrl/repos/$owner/$repo/actions/runs/$runId/cancel'),
       headers: _headers,
     );
@@ -490,7 +513,7 @@ class GitHubApiService {
   }
 
   Future<ReleaseInfo?> getLatestRelease(String owner, String repo) async {
-    final res = await http.get(
+    final res = await _get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/releases/latest'),
       headers: _headers,
     );

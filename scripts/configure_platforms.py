@@ -531,6 +531,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -621,6 +623,9 @@ class MainActivity : FlutterActivity() {
                     val apkPath = call.argument<String>("apkPath") ?: ""
                     showUpdateReadyNotification(title, body, apkPath)
                     result.success(true)
+                }
+                "getNetworkType" -> {
+                    result.success(getCurrentNetworkType())
                 }
                 "startMonitorService" -> {
                     val title = call.argument<String>("title") ?: "Đang theo dõi GitHub Actions"
@@ -1100,6 +1105,35 @@ class MainActivity : FlutterActivity() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.cancel(BuildMonitorService.NOTIF_ID_UPDATE_READY)
         manager.notify(BuildMonitorService.NOTIF_ID_UPDATE_READY, notif)
+    }
+
+    private fun getCurrentNetworkType(): String {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val active = cm.activeNetwork ?: return "none"
+                val caps = cm.getNetworkCapabilities(active) ?: return "none"
+                when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "wifi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                    else -> "none"
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val info = cm.activeNetworkInfo ?: return "none"
+                @Suppress("DEPRECATION")
+                if (!info.isConnected) return "none"
+                @Suppress("DEPRECATION")
+                when (info.type) {
+                    ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_ETHERNET -> "wifi"
+                    ConnectivityManager.TYPE_MOBILE -> "cellular"
+                    else -> "none"
+                }
+            }
+        } catch (_: Exception) {
+            "any"
+        }
     }
 
     private fun installApkFile(filePath: String): Boolean {

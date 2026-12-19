@@ -100,6 +100,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _zipWatcher.dispose();
     _monitor.dispose();
     _updater.dispose();
+    _api.dispose();
     super.dispose();
   }
 

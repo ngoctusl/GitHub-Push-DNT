@@ -27,6 +27,9 @@ class BuildMonitorManager extends ChangeNotifier {
 
   Timer? _pollTimer;
   Timer? _progressTickTimer;
+  final List<Timer> _burstTimers = <Timer>[];
+  int _activeTimerIntervalSec = 0;
+  DateTime? _fastModeUntil;
   bool _isPolling = false;
   bool _serviceRunning = false;
   bool _initialBaselineDone = false;
@@ -261,9 +264,12 @@ class BuildMonitorManager extends ChangeNotifier {
     _serviceRunning = true;
     notifyListeners();
 
+    _fastModeUntil = DateTime.now().add(const Duration(minutes: 2));
     // Rapid burst polling right after push so the blue "Đang build" notification appears within seconds
     for (final delaySec in const [2, 5, 9]) {
-      Future.delayed(Duration(seconds: delaySec), () async {
+      late final Timer t;
+      t = Timer(Duration(seconds: delaySec), () async {
+        _burstTimers.remove(t);
         final alreadyRunning = (_runsByRepo[fullName] ?? const <WorkflowRunInfo>[])
             .any((r) => r.isRunning);
         if (!alreadyRunning || delaySec == 2) {
@@ -271,36 +277,72 @@ class BuildMonitorManager extends ChangeNotifier {
           await _syncForegroundServiceState();
         }
       });
+      _burstTimers.add(t);
     }
     _ensureTimer();
   }
 
+  int _desiredPollIntervalSec() {
+    final inFastWindow = _fastModeUntil != null && DateTime.now().isBefore(_fastModeUntil!);
+    if (activeRunningCount > 0 || inFastWindow) {
+      return _pollSeconds;
+    }
+    // Back off 4x when idle to save battery & GitHub API quota
+    return (_pollSeconds * 4).clamp(45, 120);
+  }
+
   void _ensureTimer() {
-    if (_pollTimer != null && _pollTimer!.isActive) return;
+    final desired = _desiredPollIntervalSec();
+    if (_pollTimer != null && _pollTimer!.isActive && _activeTimerIntervalSec == desired) {
+      return;
+    }
     _restartTimer();
   }
 
   void _restartTimer() {
     _pollTimer?.cancel();
+    _pollTimer = null;
+    _activeTimerIntervalSec = 0;
     if (_watchedRepos.isEmpty || !api.hasToken) return;
-    _pollTimer = Timer.periodic(Duration(seconds: _pollSeconds), (_) {
+    final interval = _desiredPollIntervalSec();
+    _activeTimerIntervalSec = interval;
+    _pollTimer = Timer.periodic(Duration(seconds: interval), (_) {
       refreshAll(silentFirstLoad: false);
     });
   }
 
-  Future<void> refreshAll({bool silentFirstLoad = false}) async {
+  Future<void> refreshAll({bool silentFirstLoad = false, bool forceReleaseRefresh = false}) async {
     if (_isPolling || !api.hasToken || _watchedRepos.isEmpty) return;
+    if (!forceReleaseRefresh) {
+      final policy = await storage.getNetworkPolicy();
+      final allowed = await nativeBridge.isNetworkAllowed(policy);
+      if (!allowed) return;
+    }
     _isPolling = true;
     try {
-      final list = List<String>.from(_watchedRepos);
+      // Prioritize actively building repos first so their status updates immediately
+      final list = List<String>.from(_watchedRepos)
+        ..sort((a, b) {
+          final aRun = (_runsByRepo[a]?.isNotEmpty ?? false) && _runsByRepo[a]!.first.isRunning;
+          final bRun = (_runsByRepo[b]?.isNotEmpty ?? false) && _runsByRepo[b]!.first.isRunning;
+          if (aRun == bRun) return 0;
+          return aRun ? -1 : 1;
+        });
       const batchSize = 4;
       for (int i = 0; i < list.length; i += batchSize) {
         final end = (i + batchSize > list.length) ? list.length : i + batchSize;
         await Future.wait(
-          list.sublist(i, end).map((repo) => refreshRepo(repo, silentFirstLoad: silentFirstLoad)),
+          list.sublist(i, end).map(
+                (repo) => refreshRepo(
+                  repo,
+                  silentFirstLoad: silentFirstLoad,
+                  forceReleaseRefresh: forceReleaseRefresh,
+                ),
+              ),
         );
       }
       await _syncForegroundServiceState();
+      _ensureTimer();
     } finally {
       _isPolling = false;
     }
@@ -323,7 +365,7 @@ class BuildMonitorManager extends ChangeNotifier {
     return 'Mới → $tgt';
   }
 
-  Future<void> refreshRepo(String fullName, {bool silentFirstLoad = false}) async {
+  Future<void> refreshRepo(String fullName, {bool silentFirstLoad = false, bool forceReleaseRefresh = false}) async {
     if (!api.hasToken) return;
     final parts = fullName.split('/');
     if (parts.length != 2) return;
@@ -411,7 +453,7 @@ class BuildMonitorManager extends ChangeNotifier {
         }
       }
 
-      if (latest.isSuccess) {
+      if (forceReleaseRefresh && latest.isSuccess) {
         final rel = await api.getLatestRelease(owner, repo);
         _latestReleaseByRepo[fullName] = rel;
       }
@@ -505,6 +547,10 @@ class BuildMonitorManager extends ChangeNotifier {
   void dispose() {
     _pollTimer?.cancel();
     _progressTickTimer?.cancel();
+    for (final t in _burstTimers) {
+      t.cancel();
+    }
+    _burstTimers.clear();
     super.dispose();
   }
 }

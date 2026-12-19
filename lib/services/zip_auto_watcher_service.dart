@@ -90,6 +90,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   Timer? _debounceScanTimer;
   StreamSubscription<FileSystemEvent>? _dirSub;
   List<GitHubRepo> _repos = <GitHubRepo>[];
+  DateTime? _lastEmptyRepoFetchAt;
   Set<String> _processed = <String>{};
   final List<PendingZipUpdate> _pendingUpdates = <PendingZipUpdate>[];
 
@@ -721,6 +722,11 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
   Future<void> scanNow({bool manual = true}) async {
     if (isScanning || !api.hasToken) return;
+    if (!manual) {
+      final policy = await storage.getNetworkPolicy();
+      final allowed = await nativeBridge.isNetworkAllowed(policy);
+      if (!allowed) return;
+    }
     hasPermission = await nativeBridge.hasStoragePermission();
     if (!hasPermission) {
       if (manual) {
@@ -738,9 +744,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
     try {
       if (_repos.isEmpty && api.hasToken) {
-        try {
-          _repos = await api.listRepos();
-        } catch (_) {}
+        final now = DateTime.now();
+        if (_lastEmptyRepoFetchAt == null || now.difference(_lastEmptyRepoFetchAt!) >= const Duration(seconds: 60)) {
+          _lastEmptyRepoFetchAt = now;
+          try {
+            _repos = await api.listRepos();
+          } catch (_) {}
+        }
       }
 
       final dir = Directory(watchFolder);

@@ -2,6 +2,11 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class StorageService {
+  SharedPreferences? _cachedPrefs;
+
+  Future<SharedPreferences> _prefs() async {
+    return _cachedPrefs ??= await SharedPreferences.getInstance();
+  }
   static const String _keyToken = 'gh_pat_token_v1';
   static const String _keySelectedRepo = 'gh_selected_repo_full_name';
   static const String _keyWatchedRepos = 'gh_watched_repos';
@@ -21,9 +26,10 @@ class StorageService {
   static const String _keyStrictRuleOnly = 'zip_strict_rule_only';
   static const String _keyMaxZipSizeMb = 'zip_max_size_mb'; // 0 = unlimited
   static const String _keyZipScanSeconds = 'zip_scan_seconds';
+  static const String _keyNetworkPolicy = 'dnt_network_policy'; // 'any', 'wifi', 'cellular'
 
   Future<String?> getToken() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     final encoded = prefs.getString(_keyToken);
     if (encoded == null || encoded.isEmpty) return null;
     try {
@@ -34,7 +40,7 @@ class StorageService {
   }
 
   Future<void> saveToken(String token) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     final trimmed = token.trim();
     if (trimmed.isEmpty) {
       await prefs.remove(_keyToken);
@@ -44,38 +50,38 @@ class StorageService {
   }
 
   Future<void> clearToken() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.remove(_keyToken);
   }
 
   Future<String?> getSelectedRepo() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getString(_keySelectedRepo);
   }
 
   Future<void> saveSelectedRepo(String fullName) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setString(_keySelectedRepo, fullName);
   }
 
   Future<List<String>> getWatchedRepos() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getStringList(_keyWatchedRepos) ?? <String>[];
   }
 
   Future<void> saveWatchedRepos(List<String> repos) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setStringList(_keyWatchedRepos, repos.toSet().toList());
   }
 
   Future<Set<String>> getNotifiedRunKeys() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     final list = prefs.getStringList(_keyNotifiedRunIds) ?? <String>[];
     return list.toSet();
   }
 
   Future<void> markRunNotified(String runKey) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     final list = prefs.getStringList(_keyNotifiedRunIds) ?? <String>[];
     if (!list.contains(runKey)) {
       list.add(runKey);
@@ -85,75 +91,75 @@ class StorageService {
   }
 
   Future<bool> getAutoDownloadUpdate() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getBool(_keyAutoDownloadUpdate) ?? true;
   }
 
   Future<void> setAutoDownloadUpdate(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setBool(_keyAutoDownloadUpdate, enabled);
   }
 
   Future<String> getUpdateRepo(String fallback) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     final saved = prefs.getString(_keyUpdateRepo);
     if (saved == null || saved.trim().isEmpty) return fallback;
     return saved.trim();
   }
 
   Future<void> setUpdateRepo(String repoFullName) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setString(_keyUpdateRepo, repoFullName.trim());
   }
 
   Future<int> getPollSeconds() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getInt(_keyPollSeconds) ?? 15;
   }
 
   Future<void> setPollSeconds(int seconds) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setInt(_keyPollSeconds, seconds.clamp(10, 120));
   }
 
   Future<bool> getAutoWatchEnabled() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getBool(_keyAutoWatchEnabled) ?? false;
   }
 
   Future<void> setAutoWatchEnabled(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setBool(_keyAutoWatchEnabled, enabled);
   }
 
   Future<String> getAutoPushMode() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     final v = prefs.getString(_keyAutoPushMode);
     return (v == 'auto' || v == 'ask') ? v! : 'ask';
   }
 
   Future<void> setAutoPushMode(String mode) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setString(_keyAutoPushMode, mode == 'auto' ? 'auto' : 'ask');
   }
 
   Future<String?> getWatchFolder() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getString(_keyWatchFolder);
   }
 
   Future<void> setWatchFolder(String path) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setString(_keyWatchFolder, path);
   }
 
   Future<Set<String>> getProcessedZipSignatures() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return (prefs.getStringList(_keyProcessedZips) ?? <String>[]).toSet();
   }
 
   Future<void> addProcessedZipSignature(String sig) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     final list = prefs.getStringList(_keyProcessedZips) ?? <String>[];
     if (!list.contains(sig)) {
       list.add(sig);
@@ -163,27 +169,27 @@ class StorageService {
   }
 
   Future<bool> getDeleteZipAfterPush() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getBool(_keyDeleteZipAfterPush) ?? false;
   }
 
   Future<void> setDeleteZipAfterPush(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setBool(_keyDeleteZipAfterPush, enabled);
   }
 
   Future<bool> getKeepLatestZipOnly() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getBool(_keyKeepLatestZipOnly) ?? true;
   }
 
   Future<void> setKeepLatestZipOnly(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setBool(_keyKeepLatestZipOnly, enabled);
   }
 
   Future<Map<String, String>> getZipRepoRules() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     final raw = prefs.getString(_keyZipRepoRules);
     if (raw == null || raw.isEmpty) return <String, String>{};
     try {
@@ -196,37 +202,50 @@ class StorageService {
   }
 
   Future<void> saveZipRepoRules(Map<String, String> rules) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setString(_keyZipRepoRules, jsonEncode(rules));
   }
 
   Future<bool> getStrictRuleOnly() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getBool(_keyStrictRuleOnly) ?? false;
   }
 
   Future<void> setStrictRuleOnly(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setBool(_keyStrictRuleOnly, enabled);
   }
 
   Future<int> getMaxZipSizeMb() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return prefs.getInt(_keyMaxZipSizeMb) ?? 200;
   }
 
   Future<void> setMaxZipSizeMb(int mb) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setInt(_keyMaxZipSizeMb, mb < 0 ? 0 : mb);
   }
 
   Future<int> getZipScanSeconds() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     return (prefs.getInt(_keyZipScanSeconds) ?? 3).clamp(2, 120);
   }
 
   Future<void> setZipScanSeconds(int seconds) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _prefs();
     await prefs.setInt(_keyZipScanSeconds, seconds.clamp(2, 120));
+  }
+
+  Future<String> getNetworkPolicy() async {
+    final prefs = await _prefs();
+    final v = prefs.getString(_keyNetworkPolicy);
+    if (v == 'wifi' || v == 'cellular' || v == 'any') return v!;
+    return 'any';
+  }
+
+  Future<void> setNetworkPolicy(String policy) async {
+    final prefs = await _prefs();
+    final safe = (policy == 'wifi' || policy == 'cellular') ? policy : 'any';
+    await prefs.setString(_keyNetworkPolicy, safe);
   }
 }

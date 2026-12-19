@@ -56,11 +56,16 @@ class AppUpdaterService extends ChangeNotifier {
     await checkForUpdate(silent: true);
   }
 
+  Timer? _postBuildTimer1;
+  Timer? _postBuildTimer2;
+
   void schedulePostBuildCheck() {
-    Future.delayed(const Duration(seconds: 4), () async {
+    _postBuildTimer1?.cancel();
+    _postBuildTimer2?.cancel();
+    _postBuildTimer1 = Timer(const Duration(seconds: 4), () async {
       await checkForUpdate(silent: true);
       if (!hasUpdateAvailable && !isDownloading) {
-        Future.delayed(const Duration(seconds: 14), () {
+        _postBuildTimer2 = Timer(const Duration(seconds: 14), () {
           checkForUpdate(silent: true);
         });
       }
@@ -70,6 +75,8 @@ class AppUpdaterService extends ChangeNotifier {
   @override
   void dispose() {
     _periodicCheckTimer?.cancel();
+    _postBuildTimer1?.cancel();
+    _postBuildTimer2?.cancel();
     super.dispose();
   }
 
@@ -92,6 +99,11 @@ class AppUpdaterService extends ChangeNotifier {
 
   Future<void> checkForUpdate({bool silent = false}) async {
     if (isChecking) return;
+    if (silent) {
+      final policy = await storage.getNetworkPolicy();
+      final allowed = await nativeBridge.isNetworkAllowed(policy);
+      if (!allowed) return;
+    }
     final parts = updateRepo.split('/');
     if (parts.length != 2) return;
 
