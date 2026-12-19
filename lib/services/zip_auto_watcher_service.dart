@@ -80,16 +80,18 @@ class ZipAutoWatcherService extends ChangeNotifier {
   bool keepLatestZipOnly = true;
   bool strictRuleOnly = false;
   int maxZipSizeMb = 200; // 0 = unlimited
+  int scanIntervalSeconds = 3;
   Map<String, String> repoRules = <String, String>{}; // keyword -> repoFullName
   bool hasPermission = false;
   bool isScanning = false;
   String? lastScanStatus;
 
   Timer? _timer;
+  Timer? _debounceScanTimer;
+  StreamSubscription<FileSystemEvent>? _dirSub;
   List<GitHubRepo> _repos = <GitHubRepo>[];
   Set<String> _processed = <String>{};
   final List<PendingZipUpdate> _pendingUpdates = <PendingZipUpdate>[];
-  final Map<String, int> _lastObservedSizes = <String, int>{};
 
   ZipAutoWatcherService({
     required this.api,
@@ -112,6 +114,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
     keepLatestZipOnly = await storage.getKeepLatestZipOnly();
     strictRuleOnly = await storage.getStrictRuleOnly();
     maxZipSizeMb = await storage.getMaxZipSizeMb();
+    scanIntervalSeconds = await storage.getZipScanSeconds();
     repoRules = await storage.getZipRepoRules();
     final savedFolder = await storage.getWatchFolder();
     watchFolder = (savedFolder != null && savedFolder.isNotEmpty)
@@ -122,14 +125,27 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
     if (enabled && hasPermission && api.hasToken) {
       await _baselineExistingZipsIfFirstRun();
+      await ensureForegroundWatcherRunning();
       _startTimer();
     }
     notifyListeners();
   }
 
+  Future<void> ensureForegroundWatcherRunning() async {
+    if (!enabled || !hasPermission || !api.hasToken) return;
+    if (monitor.activeRunningCount > 0) return;
+    await nativeBridge.startMonitorService(
+      title: 'Đang canh thư mục ZIP mới',
+      body: mode == 'auto'
+          ? 'Tự đẩy ngay khi tải ZIP (quét mỗi ${scanIntervalSeconds}s).'
+          : 'Hỏi xác nhận khi tải ZIP (quét mỗi ${scanIntervalSeconds}s).',
+    );
+  }
+
   Future<void> refreshPermission() async {
     hasPermission = await nativeBridge.hasStoragePermission();
     if (enabled && hasPermission && api.hasToken) {
+      await ensureForegroundWatcherRunning();
       _startTimer();
     }
     notifyListeners();
@@ -157,8 +173,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
     } else {
       enabled = false;
       await storage.setAutoWatchEnabled(false);
-      _timer?.cancel();
-      _timer = null;
+      _stopWatcher();
       if (monitor.activeRunningCount == 0) {
         await nativeBridge.stopMonitorService();
       }
@@ -205,6 +220,16 @@ class ZipAutoWatcherService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setScanIntervalSeconds(int seconds) async {
+    scanIntervalSeconds = seconds.clamp(2, 120);
+    await storage.setZipScanSeconds(scanIntervalSeconds);
+    if (enabled && hasPermission && api.hasToken) {
+      await ensureForegroundWatcherRunning();
+      _startTimer();
+    }
+    notifyListeners();
+  }
+
   Future<void> addRepoRule(String keyword, String repoFullName) async {
     final cleaned = keyword.trim();
     if (cleaned.isEmpty || repoFullName.trim().isEmpty) return;
@@ -225,6 +250,9 @@ class ZipAutoWatcherService extends ChangeNotifier {
     if (path.trim().isEmpty) return;
     watchFolder = path.trim();
     await storage.setWatchFolder(watchFolder);
+    if (enabled && hasPermission && api.hasToken) {
+      _startTimer();
+    }
     notifyListeners();
   }
 
@@ -244,9 +272,46 @@ class ZipAutoWatcherService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  void _startTimer() {
+  void _stopWatcher() {
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 8), (_) {
+    _timer = null;
+    _debounceScanTimer?.cancel();
+    _debounceScanTimer = null;
+    _dirSub?.cancel();
+    _dirSub = null;
+  }
+
+  void _scheduleInstantScan() {
+    _debounceScanTimer?.cancel();
+    _debounceScanTimer = Timer(const Duration(milliseconds: 450), () {
+      if (enabled && !isScanning) {
+        scanNow(manual: false);
+      }
+    });
+  }
+
+  void _startTimer() {
+    _stopWatcher();
+    // 1) Instant OS file-system watcher (inotify) for sub-second ZIP detection
+    try {
+      final dir = Directory(watchFolder);
+      if (dir.existsSync()) {
+        _dirSub = dir
+            .watch(events: FileSystemEvent.create | FileSystemEvent.modify | FileSystemEvent.move)
+            .listen(
+          (event) {
+            final low = event.path.toLowerCase();
+            if (low.endsWith('.zip')) {
+              _scheduleInstantScan();
+            }
+          },
+          onError: (_) {},
+        );
+      }
+    } catch (_) {}
+
+    // 2) Configurable background fallback timer in case Android FUSE/sdcardfs delays inotify
+    _timer = Timer.periodic(Duration(seconds: scanIntervalSeconds), (_) {
       scanNow(manual: false);
     });
   }
@@ -678,7 +743,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
         return;
       }
 
-      if (keepLatestZipOnly) {
+      if (manual && keepLatestZipOnly) {
         await cleanupOldZips();
       }
 
@@ -713,11 +778,8 @@ class ZipAutoWatcherService extends ChangeNotifier {
         }
 
         if (!manual) {
-          final prevSize = _lastObservedSizes[file.path];
-          _lastObservedSizes[file.path] = stat.size;
-          if (prevSize == null || prevSize != stat.size) {
-            continue;
-          }
+          final stable = await _waitForStableZipSize(file, stat.size);
+          if (!stable) continue;
         }
 
         final handled = await _inspectCandidateZip(file, sig, manual: manual);
@@ -735,6 +797,23 @@ class ZipAutoWatcherService extends ChangeNotifier {
     } finally {
       isScanning = false;
       notifyListeners();
+    }
+  }
+
+  /// Quickly verifies a newly downloaded ZIP has finished writing (~400ms) instead of waiting another poll cycle.
+  Future<bool> _waitForStableZipSize(File file, int initialSize) async {
+    try {
+      await Future.delayed(const Duration(milliseconds: 400));
+      if (!file.existsSync()) return false;
+      final size1 = file.statSync().size;
+      if (size1 > 0 && size1 == initialSize) return true;
+      // Still writing: wait one brief extra beat
+      await Future.delayed(const Duration(milliseconds: 600));
+      if (!file.existsSync()) return false;
+      final size2 = file.statSync().size;
+      return size2 > 0 && size2 == size1;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -1014,16 +1093,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
         projectName: targetRepo.name,
       );
 
-      await monitor.trackFreshPush(targetRepo.fullName);
-
-      if (isAutoMode) {
-        final extra = cleanupNote != null ? ' ($cleanupNote)' : '';
-        await nativeBridge.showAlertNotification(
-          id: (item.signature.hashCode.abs() + 1) % 100000,
-          title: 'Đã tự động đẩy: ${targetRepo.name} $verTag',
-          body: 'Đã đẩy ${item.changedCount} tệp lên ${targetRepo.defaultBranch}$extra. Đang theo dõi Release...',
-          isError: false,
-        );
+      await monitor.trackFreshPush(
+        targetRepo.fullName,
+        pushedFilesCount: item.changedCount,
+        targetVersion: item.detectedVersion,
+      );
+      if (cleanupNote != null && cleanupNote.isNotEmpty) {
+        lastScanStatus = 'Đã đẩy ${targetRepo.name} (${item.changedCount} tệp, $cleanupNote).';
       }
     } finally {
       item.isPushing = false;
@@ -1040,7 +1116,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _stopWatcher();
     super.dispose();
   }
 }

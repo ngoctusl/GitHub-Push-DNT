@@ -686,6 +686,34 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     ),
                     const Divider(height: 22),
 
+                    // Configurable background scan interval
+                    Text(
+                      'Chu kỳ quét ngầm thư mục ZIP: mỗi ${w.scanIntervalSeconds} giây',
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Chạy ngầm liên tục không cần mở lại app (kết hợp bắt sự kiện tức thì khi tải xong).',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final sec in const [2, 3, 5, 10, 30, 60])
+                          ChoiceChip(
+                            label: Text('${sec}s', style: const TextStyle(fontSize: 12)),
+                            selected: w.scanIntervalSeconds == sec,
+                            onSelected: (_) => w.setScanIntervalSeconds(sec),
+                          ),
+                      ],
+                    ),
+                    const Divider(height: 22),
+
                     // Configurable max ZIP size
                     Row(
                       children: [

@@ -471,7 +471,10 @@ class _PushScreenState extends State<PushScreen> {
         );
       }
 
-      await widget.monitor.trackFreshPush(repo.fullName);
+      await widget.monitor.trackFreshPush(
+        repo.fullName,
+        pushedFilesCount: activeChanges.length,
+      );
 
       if (!mounted) return;
       final shortSha = newSha.length >= 7 ? newSha.substring(0, 7) : newSha;

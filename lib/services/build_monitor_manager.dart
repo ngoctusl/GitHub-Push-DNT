@@ -19,10 +19,13 @@ class BuildMonitorManager extends ChangeNotifier {
   List<String> _watchedRepos = <String>[];
   final Map<String, List<WorkflowRunInfo>> _runsByRepo = <String, List<WorkflowRunInfo>>{};
   final Map<String, ReleaseInfo?> _latestReleaseByRepo = <String, ReleaseInfo?>{};
+  final Map<String, int> _lastPushedFilesByRepo = <String, int>{};
   final Map<int, FailedRunReport> _failedReports = <int, FailedRunReport>{};
   final Set<int> _loadingReportIds = <int>{};
   Set<String> _notifiedKeys = <String>{};
   int _pollSeconds = 15;
+  bool Function()? isBackgroundWatcherActive;
+  Future<void> Function()? onRestoreIdleWatcherNotification;
 
   BuildMonitorManager({
     required this.api,
@@ -115,23 +118,46 @@ class BuildMonitorManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> trackFreshPush(String fullName) async {
+  String _filesSuffix(String fullName) {
+    final count = _lastPushedFilesByRepo[fullName];
+    return (count != null && count > 0) ? ' • $count tệp' : '';
+  }
+
+  Future<void> trackFreshPush(
+    String fullName, {
+    int? pushedFilesCount,
+    String? targetVersion,
+  }) async {
+    if (pushedFilesCount != null && pushedFilesCount > 0) {
+      _lastPushedFilesByRepo[fullName] = pushedFilesCount;
+    }
     await nativeBridge.requestNotificationPermission();
     await watchRepo(fullName, triggerImmediate: false);
     final repoName = fullName.split('/').last;
     final currentVer = _latestReleaseByRepo[fullName]?.tagName;
+    final rawTarget = (targetVersion ?? '').trim();
+    final targetLabel = rawTarget.isNotEmpty
+        ? (rawTarget.startsWith('v') ? rawTarget : 'v$rawTarget')
+        : 'Bản mới';
+    final transition = _formatVersionTransition(currentVer, targetLabel);
     await nativeBridge.startMonitorService(
       title: repoName,
-      body: (currentVer != null && currentVer.isNotEmpty)
-          ? '$currentVer → Bản mới'
-          : 'Đang khởi chạy bản build mới...',
+      body: '$transition${_filesSuffix(fullName)}',
     );
     _serviceRunning = true;
     notifyListeners();
 
-    Future.delayed(const Duration(seconds: 4), () {
-      refreshRepo(fullName, silentFirstLoad: false);
-    });
+    // Rapid burst polling right after push so the blue "Đang build" notification appears within seconds
+    for (final delaySec in const [2, 5, 9]) {
+      Future.delayed(Duration(seconds: delaySec), () async {
+        final alreadyRunning = (_runsByRepo[fullName] ?? const <WorkflowRunInfo>[])
+            .any((r) => r.isRunning);
+        if (!alreadyRunning || delaySec == 2) {
+          await refreshRepo(fullName, silentFirstLoad: false);
+          await _syncForegroundServiceState();
+        }
+      });
+    }
     _ensureTimer();
   }
 
@@ -218,12 +244,13 @@ class BuildMonitorManager extends ChangeNotifier {
             await nativeBridge.showAlertNotification(
               id: latest.id % 100000,
               title: repo,
-              body: '$transition • Đang build',
+              body: '$transition${_filesSuffix(fullName)} • Đang build',
               status: 'building',
               isError: false,
               openTab: 'projects',
             );
           } else if (latest.isSuccess) {
+            _lastPushedFilesByRepo.remove(fullName);
             final rel = await api.getLatestRelease(owner, repo);
             _latestReleaseByRepo[fullName] = rel;
             final newVer = (rel != null && rel.tagName.isNotEmpty)
@@ -239,6 +266,7 @@ class BuildMonitorManager extends ChangeNotifier {
               openTab: 'projects',
             );
           } else if (latest.isFailure) {
+            _lastPushedFilesByRepo.remove(fullName);
             final report = await fetchFailedRunReport(latest);
             final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
             final transition = _formatVersionTransition(prevVer, targetVer);
@@ -330,7 +358,7 @@ class BuildMonitorManager extends ChangeNotifier {
         final targetVer = _extractVersionHint(first.commitMessage) ?? '#${first.runNumber}';
         await nativeBridge.startMonitorService(
           title: firstRepo,
-          body: _formatVersionTransition(curVer, targetVer),
+          body: '${_formatVersionTransition(curVer, targetVer)}${_filesSuffix(first.repoFullName)}',
         );
       } else {
         final details = running.map((r) {
@@ -353,8 +381,13 @@ class BuildMonitorManager extends ChangeNotifier {
 
   Future<void> _stopForegroundIfNeeded() async {
     if (_serviceRunning) {
-      await nativeBridge.stopMonitorService();
-      _serviceRunning = false;
+      if (isBackgroundWatcherActive?.call() == true) {
+        _serviceRunning = false;
+        await onRestoreIdleWatcherNotification?.call();
+      } else {
+        await nativeBridge.stopMonitorService();
+        _serviceRunning = false;
+      }
       notifyListeners();
     }
   }

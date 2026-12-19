@@ -20,6 +20,7 @@ class StorageService {
   static const String _keyZipRepoRules = 'zip_repo_rules_json';
   static const String _keyStrictRuleOnly = 'zip_strict_rule_only';
   static const String _keyMaxZipSizeMb = 'zip_max_size_mb'; // 0 = unlimited
+  static const String _keyZipScanSeconds = 'zip_scan_seconds';
 
   Future<String?> getToken() async {
     final prefs = await SharedPreferences.getInstance();
@@ -217,5 +218,15 @@ class StorageService {
   Future<void> setMaxZipSizeMb(int mb) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_keyMaxZipSizeMb, mb < 0 ? 0 : mb);
+  }
+
+  Future<int> getZipScanSeconds() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getInt(_keyZipScanSeconds) ?? 3).clamp(2, 120);
+  }
+
+  Future<void> setZipScanSeconds(int seconds) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keyZipScanSeconds, seconds.clamp(2, 120));
   }
 }

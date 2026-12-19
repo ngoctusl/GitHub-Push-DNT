@@ -18,7 +18,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final StorageService _storage = StorageService();
   final NativeBridgeService _nativeBridge = NativeBridgeService();
   late final GitHubApiService _api;
@@ -39,6 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _api = GitHubApiService('');
     _monitor = BuildMonitorManager(
       api: _api,
@@ -56,6 +57,8 @@ class _HomeScreenState extends State<HomeScreen> {
       nativeBridge: _nativeBridge,
       monitor: _monitor,
     );
+    _monitor.isBackgroundWatcherActive = () => _zipWatcher.enabled && _zipWatcher.hasPermission;
+    _monitor.onRestoreIdleWatcherNotification = () => _zipWatcher.ensureForegroundWatcherRunning();
     _nativeBridge.onOpenTab = (tab) {
       if (tab == 'projects' && mounted) {
         setState(() => _tabIndex = 1);
@@ -65,7 +68,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _zipWatcher.enabled && _api.hasToken) {
+      _zipWatcher.scanNow(manual: false);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _zipWatcher.dispose();
     _monitor.dispose();
     _updater.dispose();
