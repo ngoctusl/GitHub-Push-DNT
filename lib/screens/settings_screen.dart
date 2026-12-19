@@ -996,7 +996,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
               children: [
                 Row(
                   children: [
-                    Icon(Icons.wifi_tethering_rounded, color: cs.primary),
+                    Icon(Icons.wifi_tethering_rounded, color: Theme.of(context).colorScheme.primary),
                     const SizedBox(width: 8),
                     const Expanded(
                       child: Text(
@@ -1007,7 +1007,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: cs.primaryContainer,
+                        color: Theme.of(context).colorScheme.primaryContainer,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
@@ -1017,7 +1017,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: cs.onPrimaryContainer,
+                          color: Theme.of(context).colorScheme.onPrimaryContainer,
                         ),
                       ),
                     ),
@@ -1026,7 +1026,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                 const SizedBox(height: 6),
                 Text(
                   'Áp dụng cho tự động đẩy ZIP, theo dõi build nền và tự tải bản cập nhật APK.',
-                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                  style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 10),
                 Wrap(

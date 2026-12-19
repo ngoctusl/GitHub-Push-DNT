@@ -442,6 +442,18 @@ class GitHubApiService {
         .toList();
   }
 
+  Future<bool> cancelWorkflowRun(String owner, String repo, int runId) async {
+    try {
+      final res = await _post(
+        Uri.parse('$_baseUrl/repos/$owner/$repo/actions/runs/$runId/cancel'),
+        headers: _headers,
+      );
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<List<WorkflowJobInfo>> listRunJobs(
     String owner,
     String repo,

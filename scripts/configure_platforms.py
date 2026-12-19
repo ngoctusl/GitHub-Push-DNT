@@ -241,8 +241,8 @@ class BuildMonitorService : Service() {
     companion object {
         const val CHANNEL_MONITOR = "dnt_build_monitor_channel"
         const val CHANNEL_ALERT = "dnt_build_alert_v3"
-        const val GROUP_KEY_BUILDS = "com.dnt.github_push_dnt.BUILDS"
-        const val GROUP_KEY_WATCHER = "com.dnt.github_push_dnt.WATCHER"
+        const val GROUP_KEY_BUILDS = "com.dnt.github_push_dnt.ALL"
+        const val GROUP_KEY_WATCHER = "com.dnt.github_push_dnt.ALL"
         const val GROUP_KEY_UPDATE = "com.dnt.github_push_dnt.APP_UPDATE"
         const val NOTIF_ID_GROUP_SUMMARY = 9000
         const val NOTIF_ID_SERVICE = 9001
@@ -502,6 +502,7 @@ class BuildMonitorService : Service() {
             .setCustomContentView(customViews)
             .setCustomBigContentView(customViews)
             .setGroup(GROUP_KEY_WATCHER)
+            .setSortKey("z_watcher")
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -958,7 +959,7 @@ class MainActivity : FlutterActivity() {
                 try {
                     updateBuildGroupSummary(manager, id, title, body, status, appIconBitmap)
                 } catch (_: Exception) {}
-            }, 500L)
+            }, 600L)
         }
     }
 
@@ -986,7 +987,13 @@ class MainActivity : FlutterActivity() {
                 staleKeys.forEach { activeAlertSummaries.remove(it) }
             }
 
-            if (activeAlertSummaries.size < 2) {
+            val watcherAlive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                manager.activeNotifications.any { it.id == BuildMonitorService.NOTIF_ID_SERVICE }
+            } else {
+                false
+            }
+            val totalInGroup = activeAlertSummaries.size + (if (watcherAlive) 1 else 0)
+            if (totalInGroup < 2) {
                 manager.cancel(BuildMonitorService.NOTIF_ID_GROUP_SUMMARY)
                 return
             }

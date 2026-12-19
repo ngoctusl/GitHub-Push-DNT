@@ -442,6 +442,7 @@ class _PushScreenState extends State<PushScreen> {
     });
 
     try {
+      await widget.monitor.cancelEarlyRunningBuilds(repo.fullName, maxPercent: 20);
       final newSha = await widget.api.atomicPushFiles(
         owner: repo.owner,
         repo: repo.name,

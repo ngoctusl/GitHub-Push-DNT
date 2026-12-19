@@ -1107,6 +1107,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
     }
 
     try {
+      await monitor.cancelEarlyRunningBuilds(targetRepo.fullName, maxPercent: 20);
       final verTag = item.detectedVersion != null ? 'v${item.detectedVersion} ' : '';
       await api.atomicPushFiles(
         owner: targetRepo.owner,

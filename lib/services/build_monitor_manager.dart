@@ -229,6 +229,42 @@ class BuildMonitorManager extends ChangeNotifier {
     return (count != null && count > 0) ? ' • $count tệp' : '';
   }
 
+  /// Automatically cancels any active workflow run on this repo that hasn't reached [maxPercent]% yet
+  /// before a newer commit is pushed, avoiding wasted runner minutes while keeping >=20% builds intact.
+  Future<int> cancelEarlyRunningBuilds(String fullName, {int maxPercent = 20}) async {
+    if (!api.hasToken) return 0;
+    final parts = fullName.split('/');
+    if (parts.length != 2) return 0;
+    final owner = parts[0];
+    final repo = parts[1];
+
+    int canceled = 0;
+    try {
+      final runs = await api.listWorkflowRuns(owner, repo, perPage: 6);
+      if (runs.isEmpty) return 0;
+      final sorted = List<WorkflowRunInfo>.from(runs)
+        ..sort((a, b) => b.runNumber.compareTo(a.runNumber));
+      _runsByRepo[fullName] = sorted;
+
+      for (final r in sorted) {
+        if (!r.isRunning) continue;
+        final est = estimateBuildProgress(fullName, r);
+        if (est.percent < maxPercent) {
+          final ok = await api.cancelWorkflowRun(owner, repo, r.id);
+          if (ok) {
+            canceled++;
+            // Suppress red failure/cancelled notification for intentionally auto-canceled runs
+            for (final k in ['${r.id}_running', '${r.id}_failure_cancelled']) {
+              _notifiedKeys.add(k);
+              await storage.markRunNotified(k);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return canceled;
+  }
+
   Future<void> trackFreshPush(
     String fullName, {
     int? pushedFilesCount,
