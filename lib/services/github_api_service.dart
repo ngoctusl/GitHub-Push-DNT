@@ -684,6 +684,21 @@ class GitHubApiService {
     return ReleaseInfo.fromJson(_decodeBody(res) as Map<String, dynamic>);
   }
 
+  Future<List<ReleaseInfo>> listReleases(String owner, String repo, {int perPage = 15}) async {
+    final res = await _get(
+      Uri.parse('$_baseUrl/repos/$owner/$repo/releases?per_page=$perPage'),
+      headers: _headers,
+    );
+    if (res.statusCode == 404) return <ReleaseInfo>[];
+    _ensureOk(res);
+    final data = _decodeBody(res);
+    if (data is! List) return <ReleaseInfo>[];
+    return data
+        .whereType<Map<String, dynamic>>()
+        .map(ReleaseInfo.fromJson)
+        .toList();
+  }
+
   Future<String> downloadFileToCache({
     required String url,
     required String fileName,

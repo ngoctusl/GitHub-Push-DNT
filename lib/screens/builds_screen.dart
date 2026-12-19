@@ -26,6 +26,7 @@ class BuildsScreen extends StatefulWidget {
 class _BuildsScreenState extends State<BuildsScreen> {
   String _filter = 'all'; // all, running, success, failure
   final Set<int> _rerunningIds = <int>{};
+  final Set<int> _copyingOldLinkIds = <int>{};
 
   Future<void> _copyErrorForAi(WorkflowRunInfo run) async {
     try {
@@ -60,6 +61,43 @@ class _BuildsScreenState extends State<BuildsScreen> {
         duration: const Duration(seconds: 3),
       ),
     );
+  }
+
+  Future<void> _copyOldRunDownloadLink(WorkflowRunInfo run) async {
+    setState(() => _copyingOldLinkIds.add(run.id));
+    try {
+      final asset = await widget.monitor.findDownloadAssetForRun(run);
+      if (asset == null) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Không tìm thấy tệp tải Release cho bản #${run.runNumber}.'),
+            backgroundColor: const Color(0xFFD97706),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
+      await Clipboard.setData(ClipboardData(text: asset.downloadUrl));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đã copy link tải trực tiếp: ${asset.name}'),
+          backgroundColor: const Color(0xFF15803D),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Không lấy được link tải: $e'),
+          backgroundColor: const Color(0xFFB91C1C),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _copyingOldLinkIds.remove(run.id));
+    }
   }
 
   Future<void> _viewErrorDetail(WorkflowRunInfo run) async {
@@ -621,37 +659,66 @@ class _BuildsScreenState extends State<BuildsScreen> {
               if (rel != null && downloadAsset != null) ...[
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF16A34A).withAlpha(20),
+                    gradient: LinearGradient(
+                      colors: [
+                        const Color(0xFF059669).withAlpha(56),
+                        const Color(0xFF16A34A).withAlpha(28),
+                      ],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFF16A34A).withAlpha(80)),
+                    border: Border.all(color: const Color(0xFF22C55E), width: 1.5),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          const Icon(Icons.verified_rounded, size: 17, color: Color(0xFF16A34A)),
+                          const Icon(Icons.verified_rounded, size: 18, color: Color(0xFF16A34A)),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
                               'Bản thành công mới nhất: ${rel.tagName.isNotEmpty ? rel.tagName : downloadAsset.name}',
                               style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 12.5,
-                                color: Color(0xFF16A34A),
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                                color: Color(0xFF15803D),
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF16A34A),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: const Text(
+                              'MỚI NHẤT',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.4,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 10),
                       SizedBox(
                         width: double.infinity,
-                        child: FilledButton.tonalIcon(
+                        child: FilledButton.icon(
                           onPressed: () => _copyDirectDownloadLink(downloadAsset),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF15803D),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                          ),
                           icon: const Icon(Icons.link, size: 18),
                           label: Text(
                             'Copy link tải trực tiếp (${downloadAsset.name})',
@@ -662,7 +729,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
               ],
 
               // 2. Recent versions/builds (running, succeeded, or failed with copy error / details)
@@ -678,7 +745,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 ),
               ),
               const SizedBox(height: 6),
-              for (final r in item.recentRuns) _buildRecentRunItem(r),
+              for (final r in item.recentRuns) _buildRecentRunItem(r, isLatest: r.id == item.latestRun.id),
             ],
           ),
         ),
@@ -686,7 +753,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
     );
   }
 
-  Widget _buildRecentRunItem(WorkflowRunInfo r) {
+  Widget _buildRecentRunItem(WorkflowRunInfo r, {required bool isLatest}) {
     final Color c;
     final IconData icon;
     if (r.isRunning) {
@@ -741,6 +808,26 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 _formatTime(r.updatedAt ?? r.createdAt),
                 style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.outline),
               ),
+              if (r.isSuccess && !isLatest) ...[
+                const SizedBox(width: 4),
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Copy link tải bản này',
+                    onPressed: _copyingOldLinkIds.contains(r.id) ? null : () => _copyOldRunDownloadLink(r),
+                    icon: _copyingOldLinkIds.contains(r.id)
+                        ? const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 1.8),
+                          )
+                        : const Icon(Icons.link_rounded, size: 17, color: Color(0xFF15803D)),
+                  ),
+                ),
+              ],
             ],
           ),
           if (r.isRunning) ...[
@@ -758,7 +845,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
               ),
             ),
           ],
-          if (r.isFailure) ...[
+          if (r.isFailure && isLatest) ...[
             const SizedBox(height: 8),
             Row(
               children: [

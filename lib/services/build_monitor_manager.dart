@@ -37,6 +37,7 @@ class BuildMonitorManager extends ChangeNotifier {
   List<String> _watchedRepos = <String>[];
   final Map<String, List<WorkflowRunInfo>> _runsByRepo = <String, List<WorkflowRunInfo>>{};
   final Map<String, ReleaseInfo?> _latestReleaseByRepo = <String, ReleaseInfo?>{};
+  final Map<String, List<ReleaseInfo>> _releasesByRepo = <String, List<ReleaseInfo>>{};
   final Map<String, int> _lastPushedFilesByRepo = <String, int>{};
   final Map<int, FailedRunReport> _failedReports = <int, FailedRunReport>{};
   final Set<int> _loadingReportIds = <int>{};
@@ -74,6 +75,53 @@ class BuildMonitorManager extends ChangeNotifier {
   List<WorkflowRunInfo> runsForRepo(String repoFullName) =>
       List.unmodifiable(_runsByRepo[repoFullName] ?? const <WorkflowRunInfo>[]);
   ReleaseInfo? latestReleaseFor(String repoFullName) => _latestReleaseByRepo[repoFullName];
+
+  /// Lazily fetches and caches recent GitHub Releases to resolve download links for older builds.
+  Future<ReleaseAssetInfo?> findDownloadAssetForRun(WorkflowRunInfo run) async {
+    final parts = run.repoFullName.split('/');
+    if (parts.length != 2) return null;
+    final owner = parts[0];
+    final repo = parts[1];
+
+    List<ReleaseInfo> releases = _releasesByRepo[run.repoFullName] ?? const <ReleaseInfo>[];
+    if (releases.isEmpty) {
+      releases = await api.listReleases(owner, repo, perPage: 20);
+      _releasesByRepo[run.repoFullName] = releases;
+    }
+    if (releases.isEmpty) return null;
+
+    final verHint = _extractVersionHint(run.commitMessage);
+    if (verHint != null && verHint.isNotEmpty) {
+      final normHint = verHint.toLowerCase().replaceFirst(RegExp(r'^v'), '');
+      for (final rel in releases) {
+        final normTag = rel.tagName.toLowerCase().replaceFirst(RegExp(r'^v'), '');
+        if (normTag == normHint || normTag.contains(normHint) || normHint.contains(normTag)) {
+          final asset = rel.apkAsset ?? (rel.assets.isNotEmpty ? rel.assets.first : null);
+          if (asset != null) return asset;
+        }
+      }
+    }
+
+    // Fallback: match closest release published right after this run updated/created
+    final runTime = run.updatedAt ?? run.createdAt;
+    if (runTime != null) {
+      ReleaseInfo? best;
+      Duration? bestDiff;
+      for (final rel in releases) {
+        final pub = rel.publishedAt;
+        if (pub == null) continue;
+        final diff = pub.difference(runTime).abs();
+        if (diff <= const Duration(minutes: 45) && (bestDiff == null || diff < bestDiff)) {
+          best = rel;
+          bestDiff = diff;
+        }
+      }
+      if (best != null) {
+        return best.apkAsset ?? (best.assets.isNotEmpty ? best.assets.first : null);
+      }
+    }
+    return null;
+  }
   FailedRunReport? reportForRun(int runId) => _failedReports[runId];
   bool isLoadingReport(int runId) => _loadingReportIds.contains(runId);
 
@@ -128,6 +176,7 @@ class BuildMonitorManager extends ChangeNotifier {
     _watchedRepos = _watchedRepos.where((r) => r != fullName).toList();
     _runsByRepo.remove(fullName);
     _latestReleaseByRepo.remove(fullName);
+    _releasesByRepo.remove(fullName);
     await storage.saveWatchedRepos(_watchedRepos);
     if (_watchedRepos.isEmpty) {
       await _stopForegroundIfNeeded();
