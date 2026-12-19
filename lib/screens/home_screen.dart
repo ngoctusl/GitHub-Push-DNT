@@ -344,21 +344,56 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        title: Row(
           children: [
-            const Text(
-              AppVersion.displayName,
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF2563EB), Color(0xFF0EA5E9)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.cloud_upload_rounded, color: Colors.white, size: 20),
             ),
-            if (_currentUser != null)
-              Text(
-                '@${_currentUser!.login} • v${AppVersion.version}',
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    AppVersion.displayName,
+                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold, height: 1.15),
+                  ),
+                  if (_currentUser != null)
+                    Text(
+                      '@${_currentUser!.login}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: Theme.of(context).colorScheme.outline,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primary.withAlpha(24),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                'v${AppVersion.version}',
                 style: TextStyle(
-                  fontSize: 11,
-                  color: Theme.of(context).colorScheme.outline,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: Theme.of(context).colorScheme.primary,
                 ),
               ),
+            ),
           ],
         ),
       ),

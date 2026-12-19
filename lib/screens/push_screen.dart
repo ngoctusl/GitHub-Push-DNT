@@ -890,12 +890,16 @@ class _PushScreenState extends State<PushScreen> {
         AnimatedBuilder(
           animation: widget.zipWatcher,
           builder: (context, _) {
-            return ExpansionTile(
-              tilePadding: const EdgeInsets.symmetric(horizontal: 6),
-              title: const Text(
-                'Tùy chọn đồng bộ, dọn ZIP & Thư mục đích',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-              ),
+            return Card(
+              child: Theme(
+                data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                child: ExpansionTile(
+                  tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+                  leading: Icon(Icons.tune_rounded, size: 20, color: Theme.of(context).colorScheme.primary),
+                  title: const Text(
+                    'Tùy chọn đồng bộ & dọn ZIP',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
               children: [
                 SwitchListTile(
                   dense: true,
@@ -947,18 +951,19 @@ class _PushScreenState extends State<PushScreen> {
                   onChanged: (v) => widget.zipWatcher.setKeepLatestZipOnly(v),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
                   child: TextField(
                     controller: _targetFolderController,
                     decoration: const InputDecoration(
                       labelText: 'Thư mục đích khi chọn file lẻ (để trống = gốc repo)',
                       hintText: 'VD: lib/screens hoặc .github/workflows',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
                 ),
               ],
+            ),
+              ),
             );
           },
         ),

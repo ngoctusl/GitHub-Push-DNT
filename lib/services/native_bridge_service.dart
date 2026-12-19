@@ -118,4 +118,76 @@ class NativeBridgeService {
       return false;
     }
   }
+
+  Future<bool> hasNotificationPermission() async {
+    try {
+      return (await _channel.invokeMethod<bool>('hasNotificationPermission')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openNotificationSettings() async {
+    try {
+      return (await _channel.invokeMethod<bool>('openNotificationSettings')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> hasInstallPermission() async {
+    try {
+      return (await _channel.invokeMethod<bool>('hasInstallPermission')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> requestInstallPermission() async {
+    try {
+      return (await _channel.invokeMethod<bool>('requestInstallPermission')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> hasBatteryOptimizationIgnored() async {
+    try {
+      return (await _channel.invokeMethod<bool>('hasBatteryOptimizationIgnored')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> requestIgnoreBatteryOptimizations() async {
+    try {
+      return (await _channel.invokeMethod<bool>('requestIgnoreBatteryOptimizations')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openOemAutostartSettings() async {
+    try {
+      return (await _channel.invokeMethod<bool>('openOemAutostartSettings')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openAppInfoSettings() async {
+    try {
+      return (await _channel.invokeMethod<bool>('openAppInfoSettings')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String> getDeviceBrandLabel() async {
+    try {
+      final res = await _channel.invokeMethod<String>('getDeviceBrandLabel');
+      if (res != null && res.isNotEmpty) return res;
+    } catch (_) {}
+    return 'Android';
+  }
 }

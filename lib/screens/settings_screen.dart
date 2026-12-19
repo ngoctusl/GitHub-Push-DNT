@@ -44,12 +44,34 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   bool _obscureToken = true;
   bool _savingToken = false;
   bool _waitingForBrowserToken = false;
+  bool _permNotif = false;
+  bool _permStorage = false;
+  bool _permInstall = false;
+  bool _permBattery = false;
+  String _deviceLabel = 'Android';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _tokenCtrl = TextEditingController(text: widget.currentToken);
+    _refreshSystemPermissions();
+  }
+
+  Future<void> _refreshSystemPermissions() async {
+    final notif = await widget.nativeBridge.hasNotificationPermission();
+    final storage = await widget.nativeBridge.hasStoragePermission();
+    final install = await widget.nativeBridge.hasInstallPermission();
+    final battery = await widget.nativeBridge.hasBatteryOptimizationIgnored();
+    final brand = await widget.nativeBridge.getDeviceBrandLabel();
+    if (!mounted) return;
+    setState(() {
+      _permNotif = notif;
+      _permStorage = storage;
+      _permInstall = install;
+      _permBattery = battery;
+      _deviceLabel = brand;
+    });
   }
 
   @override
@@ -71,6 +93,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       widget.zipWatcher.refreshPermission();
+      _refreshSystemPermissions();
       if (_waitingForBrowserToken && !_savingToken) {
         _tryAutoConnectFromClipboard();
       }
@@ -289,6 +312,47 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       label: Text(label, style: const TextStyle(fontSize: 12)),
       selected: w.maxZipSizeMb == mb,
       onSelected: (_) => w.setMaxZipSizeMb(mb),
+    );
+  }
+
+  Widget _permissionRow({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required bool granted,
+    required Future<void> Function() onRequest,
+  }) {
+    final color = granted ? const Color(0xFF16A34A) : const Color(0xFFD97706);
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(icon, color: color, size: 22),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+      subtitle: Text(subtitle, style: const TextStyle(fontSize: 11.5)),
+      trailing: granted
+          ? Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFF16A34A).withAlpha(24),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Text(
+                'Đã cấp',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF16A34A)),
+              ),
+            )
+          : FilledButton.tonal(
+              onPressed: () async {
+                await onRequest();
+                await Future.delayed(const Duration(milliseconds: 300));
+                await _refreshSystemPermissions();
+              },
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Cấp quyền', style: TextStyle(fontSize: 12)),
+            ),
     );
   }
 
@@ -641,6 +705,102 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
               ),
             );
           },
+        ),
+        const SizedBox(height: 12),
+
+        // System Permissions Card
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.verified_user_outlined, color: Color(0xFF2563EB)),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Quyền hệ thống cần thiết',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                _permissionRow(
+                  icon: Icons.notifications_active_outlined,
+                  title: 'Thông báo đẩy',
+                  subtitle: 'Báo ngay khi dự án đang build, hoàn thành hoặc lỗi',
+                  granted: _permNotif,
+                  onRequest: () async {
+                    final ok = await widget.nativeBridge.requestNotificationPermission();
+                    if (!ok) {
+                      await widget.nativeBridge.openNotificationSettings();
+                    }
+                  },
+                ),
+                _permissionRow(
+                  icon: Icons.folder_open_outlined,
+                  title: 'Quản lý tệp & Thư mục Download',
+                  subtitle: 'Tự quét file ZIP mới tải về và dọn bản ZIP cũ',
+                  granted: _permStorage,
+                  onRequest: () async {
+                    await widget.nativeBridge.requestStoragePermission();
+                  },
+                ),
+                _permissionRow(
+                  icon: Icons.install_mobile_outlined,
+                  title: 'Cài đặt bản cập nhật ứng dụng',
+                  subtitle: 'Cho phép cài trực tiếp bản mới của GitHub Push - DNT',
+                  granted: _permInstall,
+                  onRequest: () async {
+                    await widget.nativeBridge.requestInstallPermission();
+                  },
+                ),
+                _permissionRow(
+                  icon: Icons.battery_saver_outlined,
+                  title: 'Chạy nền không hạn chế pin',
+                  subtitle: 'Giữ thông báo đẩy ổn định khi tắt màn hình',
+                  granted: _permBattery,
+                  onRequest: () async {
+                    await widget.nativeBridge.requestIgnoreBatteryOptimizations();
+                  },
+                ),
+                const Divider(height: 16),
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.phone_android_rounded, color: Color(0xFF0284C7), size: 22),
+                  title: const Text(
+                    'Tự khởi chạy & Chạy nền theo hãng máy',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                  ),
+                  subtitle: Text(
+                    'Thiết bị: $_deviceLabel (Xiaomi/Redmi, Samsung, Oppo, Vivo, Honor...)',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  trailing: FilledButton.tonal(
+                    onPressed: () => widget.nativeBridge.openOemAutostartSettings(),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('Mở cài đặt', style: TextStyle(fontSize: 12)),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () => widget.nativeBridge.openAppInfoSettings(),
+                    icon: const Icon(Icons.settings_applications_outlined, size: 18),
+                    label: const Text('Mở Thông tin ứng dụng (Khóa nền / Thông báo màn khóa)'),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
         const SizedBox(height: 12),
 

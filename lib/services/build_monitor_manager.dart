@@ -49,6 +49,8 @@ class BuildMonitorManager extends ChangeNotifier {
 
   int get activeRunningCount => allRuns.where((r) => r.isRunning).length;
 
+  List<WorkflowRunInfo> runsForRepo(String repoFullName) =>
+      List.unmodifiable(_runsByRepo[repoFullName] ?? const <WorkflowRunInfo>[]);
   ReleaseInfo? latestReleaseFor(String repoFullName) => _latestReleaseByRepo[repoFullName];
   FailedRunReport? reportForRun(int runId) => _failedReports[runId];
   bool isLoadingReport(int runId) => _loadingReportIds.contains(runId);
@@ -168,27 +170,35 @@ class BuildMonitorManager extends ChangeNotifier {
     final repo = parts[1];
 
     try {
-      // Only fetch the newest run per project (fast & lightweight across all repos)
-      final runs = await api.listWorkflowRuns(owner, repo, perPage: 3);
+      // Fetch up to 6 recent runs per project so expanding a project card shows recent builds/errors
+      final runs = await api.listWorkflowRuns(owner, repo, perPage: 6);
       if (runs.isEmpty) return;
 
-      // Pick strictly highest runNumber as the canonical latest run
-      WorkflowRunInfo latest = runs.first;
-      for (final r in runs) {
-        if (r.runNumber > latest.runNumber) {
-          latest = r;
-        }
-      }
-      _runsByRepo[fullName] = <WorkflowRunInfo>[latest];
+      final sorted = List<WorkflowRunInfo>.from(runs)
+        ..sort((a, b) => b.runNumber.compareTo(a.runNumber));
+      final latest = sorted.first;
+      _runsByRepo[fullName] = sorted;
 
-      final runKey = '${latest.id}_${latest.status}_${latest.conclusion}';
+      final stateBucket = latest.isRunning
+          ? 'running'
+          : (latest.isSuccess ? 'success' : 'failure_${latest.conclusion}');
+      final runKey = '${latest.id}_$stateBucket';
 
-      if (latest.isCompleted && !_notifiedKeys.contains(runKey)) {
+      if (!_notifiedKeys.contains(runKey)) {
         _notifiedKeys.add(runKey);
         await storage.markRunNotified(runKey);
 
         if (!silentFirstLoad) {
-          if (latest.isSuccess) {
+          if (latest.isRunning) {
+            final ver = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+            await nativeBridge.showAlertNotification(
+              id: latest.id % 100000,
+              title: '$repo $ver: Đang build mới',
+              body: 'Tiến trình #${latest.runNumber} đang đóng gói trên GitHub. Chạm để xem tab Dự án.',
+              isError: false,
+              openTab: 'projects',
+            );
+          } else if (latest.isSuccess) {
             final rel = await api.getLatestRelease(owner, repo);
             _latestReleaseByRepo[fullName] = rel;
             final ver = (rel != null && rel.tagName.isNotEmpty)
@@ -196,8 +206,8 @@ class BuildMonitorManager extends ChangeNotifier {
                 : (_extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}');
             await nativeBridge.showAlertNotification(
               id: latest.id % 100000,
-              title: '$repo $ver: Cập nhật hoàn thành',
-              body: 'Phiên bản $ver đã build & Release thành công. Chạm để mở tab Dự án.',
+              title: '$repo $ver: Hoàn thành Release',
+              body: 'Phiên bản $ver đã đóng gói xong! Chạm để mở tab Dự án & copy link tải.',
               isError: false,
               openTab: 'projects',
             );
