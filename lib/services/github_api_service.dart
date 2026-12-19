@@ -41,6 +41,8 @@ class GitHubApiService {
 
   GitHubApiService(this._token);
 
+  String get token => _token;
+
   void dispose() {
     _client.close();
   }

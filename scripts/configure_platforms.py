@@ -321,6 +321,7 @@ import android.graphics.RectF
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.FileObserver
 import android.os.Handler
@@ -331,8 +332,16 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.widget.RemoteViews
-import java.io.File
 import androidx.core.app.NotificationCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 class BuildMonitorService : Service() {
 
@@ -341,6 +350,20 @@ class BuildMonitorService : Service() {
         val body: String,
         val status: String,
         val progress: Int = -1
+    )
+
+    data class ActiveBuildEntry(
+        val notifId: Int,
+        val repoFullName: String,
+        val displayName: String,
+        val runId: Long,
+        val runNumber: Int,
+        val startedAtMs: Long,
+        val avgSeconds: Int,
+        val transition: String,
+        val percent: Int,
+        val elapsedLabel: String,
+        val isQueued: Boolean
     )
 
     companion object {
@@ -355,6 +378,119 @@ class BuildMonitorService : Service() {
         const val NOTIF_ID_HEADSUP = 9002
         const val NOTIF_ID_UPDATE_READY = 88888
         const val EXTRA_BUILD_STATUS = "dnt_build_status"
+        const val ACTION_SYNC_ACTIVE_BUILDS = "com.dnt.github_push_dnt.SYNC_ACTIVE_BUILDS"
+        const val PREFS_ACTIVE_BUILDS = "dnt_active_builds_prefs"
+        private const val KEY_TOKEN = "github_token"
+        private const val KEY_RUNS_JSON = "active_runs_json"
+
+        fun saveActiveBuilds(context: Context, token: String, runsJson: String) {
+            try {
+                context.getSharedPreferences(PREFS_ACTIVE_BUILDS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TOKEN, token)
+                    .putString(KEY_RUNS_JSON, runsJson)
+                    .apply()
+            } catch (_: Exception) {}
+        }
+
+        fun loadToken(context: Context): String {
+            return try {
+                context.getSharedPreferences(PREFS_ACTIVE_BUILDS, Context.MODE_PRIVATE)
+                    .getString(KEY_TOKEN, "") ?: ""
+            } catch (_: Exception) { "" }
+        }
+
+        fun loadActiveRunsJson(context: Context): String {
+            return try {
+                context.getSharedPreferences(PREFS_ACTIVE_BUILDS, Context.MODE_PRIVATE)
+                    .getString(KEY_RUNS_JSON, "[]") ?: "[]"
+            } catch (_: Exception) { "[]" }
+        }
+
+        fun formatElapsedSec(sec: Long): String {
+            val s = sec.coerceAtLeast(0L)
+            val m = s / 60L
+            val r = s % 60L
+            return if (m > 0) "${m}p${r}s" else "${r}s"
+        }
+
+        fun postBuildAlertNotification(
+            context: Context,
+            id: Int,
+            title: String,
+            body: String,
+            status: String,
+            openTab: String = "projects",
+            progress: Int = -1,
+            silentUpdate: Boolean = false
+        ): Notification {
+            ensureChannels(context)
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_tab", openTab)
+            }
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val childPendingIntent = PendingIntent.getActivity(context, id, openIntent, pendingFlags)
+            val now = System.currentTimeMillis()
+            val stableWhen = if (silentUpdate) {
+                synchronized(notifStartTimes) {
+                    notifStartTimes[id] ?: now.also { notifStartTimes[id] = it }
+                }
+            } else {
+                synchronized(notifStartTimes) {
+                    notifStartTimes[id] = now
+                }
+                now
+            }
+
+            val coloredTitle = formatColoredStatusTitle(status, title)
+            val channelId = if (silentUpdate) CHANNEL_PROGRESS else CHANNEL_ALERT
+            val extrasBundle = Bundle().apply {
+                putString(EXTRA_BUILD_STATUS, status)
+            }
+
+            val childBuilder = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(statusSmallIcon(status))
+                .setColor(statusColor(status))
+                .setContentTitle(coloredTitle)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .addExtras(extrasBundle)
+                .setGroup(GROUP_KEY_BUILDS)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setWhen(stableWhen)
+                .setShowWhen(true)
+                .setOngoing(false)
+                .setAutoCancel(true)
+                .setContentIntent(childPendingIntent)
+
+            if (status == "building" && progress in 0..100) {
+                childBuilder.setProgress(100, progress, false)
+            }
+
+            if (silentUpdate) {
+                childBuilder
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .setOnlyAlertOnce(true)
+                    .setSilent(true)
+            } else {
+                childBuilder
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+            }
+
+            val built = childBuilder.build()
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(NOTIF_ID_HEADSUP)
+            manager.notify(id, built)
+            return built
+        }
 
         val notifStartTimes = HashMap<Int, Long>()
         @Volatile
@@ -713,6 +849,182 @@ class BuildMonitorService : Service() {
         downloadObserver = null
     }
 
+    private var pollerExecutor: ScheduledExecutorService? = null
+
+    private fun parseActiveRuns(jsonStr: String): MutableList<JSONObject> {
+        val list = mutableListOf<JSONObject>()
+        try {
+            val arr = JSONArray(jsonStr)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i)
+                if (obj != null && obj.optLong("runId", 0L) > 0L) {
+                    list.add(obj)
+                }
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    private fun stopForegroundCleanly() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(Service.STOP_FOREGROUND_DETACH)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(false)
+            }
+        } catch (_: Exception) {}
+        try { stopSelf() } catch (_: Exception) {}
+    }
+
+    private fun startNativePollerLoop() {
+        if (pollerExecutor != null && pollerExecutor?.isShutdown == false) return
+        val exec = Executors.newSingleThreadScheduledExecutor()
+        pollerExecutor = exec
+        exec.scheduleWithFixedDelay({
+            try {
+                pollActiveBuildsOnce()
+            } catch (_: Exception) {}
+        }, 12L, 15L, TimeUnit.SECONDS)
+    }
+
+    private fun stopNativePollerLoop() {
+        try { pollerExecutor?.shutdownNow() } catch (_: Exception) {}
+        pollerExecutor = null
+    }
+
+    private fun githubGetJson(urlStr: String, token: String): Pair<Int, JSONObject?> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("User-Agent", "GitHub-Push-DNT-Android")
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                Pair(code, JSONObject(body))
+            } else {
+                Pair(code, null)
+            }
+        } catch (_: Exception) {
+            Pair(-1, null)
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun pollActiveBuildsOnce() {
+        val token = loadToken(this)
+        val runs = parseActiveRuns(loadActiveRunsJson(this))
+        if (token.isEmpty() || runs.isEmpty()) {
+            stopNativePollerLoop()
+            stopForegroundCleanly()
+            return
+        }
+
+        val remaining = JSONArray()
+        val nowMs = System.currentTimeMillis()
+
+        for (obj in runs) {
+            val notifId = obj.optInt("notifId", 9100)
+            val repoFullName = obj.optString("repoFullName", "")
+            val displayName = obj.optString("displayName", repoFullName)
+            val runId = obj.optLong("runId", 0L)
+            val startedAtMs = obj.optLong("startedAtMs", nowMs)
+            val avgSec = obj.optInt("avgSeconds", 165).coerceIn(45, 900)
+            val transition = obj.optString("transition", "#${obj.optInt("runNumber", 0)}")
+            var lastQueued = obj.optBoolean("isQueued", false)
+
+            if (repoFullName.isEmpty() || runId <= 0L) continue
+
+            val (code, json) = githubGetJson("https://api.github.com/repos/$repoFullName/actions/runs/$runId", token)
+            if (code !in 200..299 || json == null) {
+                // Transient network drop: keep polling next tick
+                remaining.put(obj)
+                continue
+            }
+
+            val ghStatus = json.optString("status", "")
+            val conclusion = json.optString("conclusion", "")
+
+            if (ghStatus == "completed") {
+                if (conclusion == "success") {
+                    var finalTransition = transition
+                    val (relCode, relJson) = githubGetJson("https://api.github.com/repos/$repoFullName/releases/latest", token)
+                    if (relCode in 200..299 && relJson != null) {
+                        val tag = relJson.optString("tag_name", "")
+                        if (tag.isNotEmpty() && !transition.endsWith(tag)) {
+                            val parts = transition.split("→")
+                            finalTransition = if (parts.size == 2) "${parts[0].trim()} → $tag" else tag
+                        }
+                    }
+                    postBuildAlertNotification(
+                        context = this,
+                        id = notifId,
+                        title = displayName,
+                        body = "Hoàn thành • $finalTransition",
+                        status = "success",
+                        openTab = "projects",
+                        progress = -1,
+                        silentUpdate = false
+                    )
+                } else {
+                    val reason = if (conclusion.isNotEmpty()) conclusion else "failure"
+                    postBuildAlertNotification(
+                        context = this,
+                        id = notifId,
+                        title = displayName,
+                        body = "$transition • Build bị lỗi ($reason)",
+                        status = "error",
+                        openTab = "projects",
+                        progress = -1,
+                        silentUpdate = false
+                    )
+                }
+            } else {
+                lastQueued = (ghStatus == "queued")
+                val elapsed = ((nowMs - startedAtMs) / 1000L).coerceIn(0L, 3600L)
+                val pct = if (lastQueued) {
+                    (3 + (elapsed / 5L).toInt()).coerceIn(3, 8)
+                } else if (elapsed < avgSec * 0.92) {
+                    ((elapsed.toDouble() / avgSec.toDouble()) * 100.0).roundToInt().coerceIn(6, 92)
+                } else if (elapsed < avgSec * 1.4) {
+                    val overRatio = (elapsed - avgSec * 0.92) / (avgSec * 0.48)
+                    (92 + (overRatio * 5.0).roundToInt()).coerceIn(92, 97)
+                } else {
+                    98
+                }
+                val elapsedLabel = formatElapsedSec(elapsed)
+                obj.put("percent", pct)
+                obj.put("elapsedLabel", elapsedLabel)
+                obj.put("isQueued", lastQueued)
+                remaining.put(obj)
+
+                postBuildAlertNotification(
+                    context = this,
+                    id = notifId,
+                    title = displayName,
+                    body = "$pct% ($elapsedLabel) • $transition",
+                    status = "building",
+                    openTab = "projects",
+                    progress = pct,
+                    silentUpdate = true
+                )
+            }
+        }
+
+        saveActiveBuilds(this, token, remaining.toString())
+        if (remaining.length() == 0) {
+            stopNativePollerLoop()
+            stopForegroundCleanly()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         ensureChannels(this)
@@ -722,6 +1034,7 @@ class BuildMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        stopNativePollerLoop()
         heartbeatHandler.removeCallbacks(heartbeatRunnable)
         stopDownloadFileObserver()
         super.onDestroy()
@@ -729,30 +1042,38 @@ class BuildMonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannels(this)
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "GitHub Push - DNT"
-        val body = intent?.getStringExtra(EXTRA_BODY) ?: "Đang theo dõi tiến trình GitHub Actions..."
-
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("open_tab", "projects")
+        val runs = parseActiveRuns(loadActiveRunsJson(this))
+        if (runs.isEmpty()) {
+            stopNativePollerLoop()
+            stopForegroundCleanly()
+            return START_NOT_STICKY
         }
-        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, pendingFlags)
 
-        watcherTitle = title
-        watcherBody = body
-        val notification: Notification = buildWatcherNotification(this, pendingIntent, title, body)
+        // Reuse the first active build card's notifId so HyperOS shows ZERO extra watcher notification!
+        val first = runs.first()
+        val fgId = first.optInt("notifId", NOTIF_ID_SERVICE)
+        val fgTitle = first.optString("displayName", "GitHub Push - DNT")
+        val fgPct = first.optInt("percent", 5)
+        val fgElapsed = first.optString("elapsedLabel", "0s")
+        val fgTransition = first.optString("transition", "#${first.optInt("runNumber", 0)}")
+        val notification = postBuildAlertNotification(
+            context = this,
+            id = fgId,
+            title = fgTitle,
+            body = "$fgPct% ($fgElapsed) • $fgTransition",
+            status = "building",
+            openTab = "projects",
+            progress = fgPct,
+            silentUpdate = true
+        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID_SERVICE, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            startForeground(fgId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
-            startForeground(NOTIF_ID_SERVICE, notification)
+            startForeground(fgId, notification)
         }
 
+        startNativePollerLoop()
         return START_STICKY
     }
 
@@ -930,6 +1251,31 @@ class MainActivity : FlutterActivity() {
                         mgr.cancel(BuildMonitorService.NOTIF_ID_SERVICE)
                     } catch (_: Exception) {}
                     startSilentInProcessWatcher()
+                    result.success(true)
+                }
+                "syncActiveBuilds" -> {
+                    val token = call.argument<String>("token") ?: ""
+                    val runsJson = call.argument<String>("runsJson") ?: "[]"
+                    BuildMonitorService.saveActiveBuilds(this, token, runsJson)
+                    val hasActive = try {
+                        org.json.JSONArray(runsJson).length() > 0
+                    } catch (_: Exception) { false }
+                    if (hasActive && token.isNotEmpty()) {
+                        val svcIntent = Intent(this, BuildMonitorService::class.java).apply {
+                            action = BuildMonitorService.ACTION_SYNC_ACTIVE_BUILDS
+                        }
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                ContextCompat.startForegroundService(this, svcIntent)
+                            } else {
+                                startService(svcIntent)
+                            }
+                        } catch (_: Exception) {}
+                    } else {
+                        try {
+                            stopService(Intent(this, BuildMonitorService::class.java))
+                        } catch (_: Exception) {}
+                    }
                     result.success(true)
                 }
                 "stopMonitorService" -> {

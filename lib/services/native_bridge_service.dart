@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/services.dart';
 
 class NativeBridgeService {
@@ -108,6 +109,18 @@ class NativeBridgeService {
       });
       _lastServiceTitle = title;
       _lastServiceBody = body;
+    } catch (_) {}
+  }
+
+  Future<void> syncActiveBuilds({
+    required String token,
+    required List<Map<String, dynamic>> activeRuns,
+  }) async {
+    try {
+      await _channel.invokeMethod('syncActiveBuilds', {
+        'token': token,
+        'runsJson': jsonEncode(activeRuns),
+      });
     } catch (_) {}
   }
 

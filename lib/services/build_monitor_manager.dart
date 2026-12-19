@@ -573,7 +573,7 @@ class BuildMonitorManager extends ChangeNotifier {
         final rel = await api.getLatestRelease(owner, repo);
         _latestReleaseByRepo[fullName] = rel;
       }
-      if (!silentFirstLoad && !latest.isRunning) {
+      if (!silentFirstLoad) {
         await _syncForegroundServiceState();
       }
       _syncProgressTickTimer();
@@ -679,12 +679,39 @@ class BuildMonitorManager extends ChangeNotifier {
   }
 
   Future<void> _syncForegroundServiceState() async {
-    final running = allRuns.where((r) => r.isRunning).toList();
-    if (running.isNotEmpty) {
-      await nativeBridge.startMonitorService(
-        title: 'GitHub Push - DNT',
-        body: 'Đang theo dõi ${running.length} dự án đang build nền...',
-      );
+    final activePayload = <Map<String, dynamic>>[];
+    for (final entry in _runsByRepo.entries) {
+      final fullName = entry.key;
+      final runs = entry.value;
+      if (runs.isEmpty) continue;
+      final latest = runs.first;
+      if (!latest.isRunning) continue;
+      final prevVer = _latestReleaseByRepo[fullName]?.tagName;
+      final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+      final transition = _formatVersionTransition(prevVer, targetVer);
+      final est = estimateBuildProgress(fullName, latest);
+      final startMs = (latest.createdAt ?? latest.updatedAt ?? DateTime.now()).millisecondsSinceEpoch;
+      activePayload.add({
+        'notifId': _repoNotifId(fullName),
+        'repoFullName': fullName,
+        'displayName': displayNameFor(fullName),
+        'runId': latest.id,
+        'runNumber': latest.runNumber,
+        'startedAtMs': startMs,
+        'avgSeconds': est.avgSeconds,
+        'transition': transition,
+        'percent': est.percent,
+        'elapsedLabel': est.elapsedLabel,
+        'isQueued': est.isQueued,
+      });
+    }
+
+    await nativeBridge.syncActiveBuilds(
+      token: api.token,
+      activeRuns: activePayload,
+    );
+
+    if (activePayload.isNotEmpty) {
       _serviceRunning = true;
       notifyListeners();
     } else {
