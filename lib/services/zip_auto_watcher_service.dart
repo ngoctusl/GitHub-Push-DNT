@@ -1178,7 +1178,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
       // Prevent stuck 0% "Phát hiện ZIP mới.." card & stop 15s re-push spam for 5 minutes
       _failedPushCooldown[item.signature] = DateTime.now();
       final shortErr = e.toString().replaceAll('\n', ' ').trim();
-      final clippedErr = shortErr.length > 90 ? '${shortErr.substring(0, 90)}...' : shortErr;
+      final clippedErr = shortErr.length > 160 ? '${shortErr.substring(0, 160)}...' : shortErr;
       lastScanStatus = 'Đẩy ${targetRepo.name} thất bại: $clippedErr';
       await nativeBridge.showAlertNotification(
         id: notifId,

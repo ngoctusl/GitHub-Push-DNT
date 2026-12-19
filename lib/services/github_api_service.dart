@@ -213,7 +213,12 @@ class GitHubApiService {
     );
   }
 
-  Future<String> _createBlob(String owner, String repo, Uint8List bytes) async {
+  Future<String> _createBlob(
+    String owner,
+    String repo,
+    Uint8List bytes, {
+    String? filePath,
+  }) async {
     final res = await _post(
       Uri.parse('$_baseUrl/repos/$owner/$repo/git/blobs'),
       headers: {..._headers, 'Content-Type': 'application/json'},
@@ -222,7 +227,15 @@ class GitHubApiService {
         'encoding': 'base64',
       }),
     );
-    _ensureOk(res);
+    try {
+      _ensureOk(res);
+    } on GitHubApiException catch (e) {
+      if (filePath != null && filePath.isNotEmpty) {
+        final mb = (bytes.length / (1024 * 1024)).toStringAsFixed(1);
+        throw GitHubApiException(e.statusCode, 'Blob $filePath ($mb MB): ${e.message}');
+      }
+      rethrow;
+    }
     final data = _decodeBody(res) as Map<String, dynamic>;
     return (data['sha'] ?? '').toString();
   }
@@ -357,7 +370,7 @@ class GitHubApiService {
       final batch = toUpload.sublist(i, end);
 
       final futures = batch.map((file) async {
-        final blobSha = await _createBlob(owner, repo, file.bytes!);
+        final blobSha = await _createBlob(owner, repo, file.bytes!, filePath: file.repoPath);
         return <String, dynamic>{
           'path': file.repoPath,
           'mode': '100644',
@@ -394,7 +407,11 @@ class GitHubApiService {
         'tree': treeItems,
       }),
     );
-    _ensureOk(treeRes);
+    try {
+      _ensureOk(treeRes);
+    } on GitHubApiException catch (e) {
+      throw GitHubApiException(e.statusCode, 'Git Tree (${treeItems.length} tệp): ${e.message}');
+    }
     final newTreeSha = ((_decodeBody(treeRes) as Map<String, dynamic>)['sha'] ?? '').toString();
 
     onProgress?.call(toUpload.length, toUpload.length, 'Đang tạo Commit...');
