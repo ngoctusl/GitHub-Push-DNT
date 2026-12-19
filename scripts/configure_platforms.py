@@ -492,7 +492,7 @@ def patch_gradle_kts(path: str):
     src = re.sub(r"minSdk\s*=\s*[^\n]+", "minSdk = 24", src)
     src = re.sub(r"targetSdk\s*=\s*[^\n]+", "targetSdk = 34", src)
 
-    if 'create("release")' not in src and "signingConfigs" not in src:
+    if 'create("release")' not in src:
         signing_block = """
     signingConfigs {
         create("release") {
