@@ -182,6 +182,99 @@ NOTIF_BUILD_STATUS_XML = """<?xml version="1.0" encoding="utf-8"?>
 </LinearLayout>
 """
 
+NOTIF_BUILD_EXPANDED_XML = """<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="10dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <FrameLayout
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginEnd="12dp">
+
+            <ImageView
+                android:id="@+id/notif_app_icon"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_gravity="center_vertical|start"
+                android:contentDescription="GitHub Push - DNT"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_notif_app_icon" />
+
+            <ImageView
+                android:id="@+id/notif_status_icon"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:layout_gravity="bottom|end"
+                android:contentDescription="Trạng thái build"
+                android:scaleType="fitCenter" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/notif_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textAppearance="@style/TextAppearance.Compat.Notification.Title"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/notif_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textAppearance="@style/TextAppearance.Compat.Notification.Info"
+                android:textSize="13sp" />
+
+            <ProgressBar
+                android:id="@+id/notif_progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginTop="6dp"
+                android:max="100"
+                android:progress="0"
+                android:progressTint="#2563EB"
+                android:progressBackgroundTint="#332563EB"
+                android:visibility="gone" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/notif_expanded_lines"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:lineSpacingExtra="3dp"
+        android:maxLines="8"
+        android:ellipsize="end"
+        android:textAppearance="@style/TextAppearance.Compat.Notification.Info"
+        android:textSize="12.5sp"
+        android:visibility="gone" />
+</LinearLayout>
+"""
+
 IC_STAT_DONE_XML = """<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
@@ -246,7 +339,21 @@ class BuildMonitorService : Service() {
         const val GROUP_KEY_UPDATE = "com.dnt.github_push_dnt.APP_UPDATE"
         const val NOTIF_ID_GROUP_SUMMARY = 9000
         const val NOTIF_ID_SERVICE = 9001
+        const val NOTIF_ID_HEADSUP = 9002
         const val NOTIF_ID_UPDATE_READY = 88888
+
+        data class UnifiedEntry(
+            val title: String,
+            val body: String,
+            val status: String,
+            val progress: Int = -1
+        )
+
+        val unifiedAlerts = LinkedHashMap<Int, UnifiedEntry>()
+        @Volatile
+        var watcherTitle: String = "Đang canh thư mục ZIP mới"
+        @Volatile
+        var watcherBody: String = "Tự đẩy ngay khi tải ZIP."
         const val EXTRA_TITLE = "title"
         const val EXTRA_BODY = "body"
 
@@ -410,6 +517,108 @@ class BuildMonitorService : Service() {
                 }
             }
         }
+
+        fun buildUnifiedNotification(context: Context, pendingIntent: PendingIntent): Notification {
+            val entriesSnapshot: List<UnifiedEntry>
+            synchronized(unifiedAlerts) {
+                entriesSnapshot = unifiedAlerts.values.toList().reversed()
+            }
+
+            val buildingList = entriesSnapshot.filter { it.status == "building" }
+            val errorList = entriesSnapshot.filter { it.status == "error" }
+            val successList = entriesSnapshot.filter { it.status == "success" }
+
+            val primaryStatus: String
+            val collapsedTitle: String
+            val collapsedBody: String
+            var primaryProgress = -1
+
+            if (entriesSnapshot.isEmpty()) {
+                primaryStatus = "idle"
+                collapsedTitle = watcherTitle
+                collapsedBody = watcherBody
+            } else {
+                val top = buildingList.firstOrNull() ?: entriesSnapshot.first()
+                primaryStatus = when {
+                    buildingList.isNotEmpty() -> "building"
+                    errorList.isNotEmpty() -> "error"
+                    else -> "success"
+                }
+                if (top.status == "building" && top.progress in 0..100) {
+                    primaryProgress = top.progress
+                }
+                if (entriesSnapshot.size == 1) {
+                    collapsedTitle = top.title
+                    collapsedBody = top.body
+                } else {
+                    val parts = mutableListOf<String>()
+                    if (buildingList.isNotEmpty()) parts.add("${buildingList.size} đang build")
+                    if (successList.isNotEmpty()) parts.add("${successList.size} hoàn thành")
+                    if (errorList.isNotEmpty()) parts.add("${errorList.size} lỗi")
+                    val joinedParts = parts.joinToString(" • ")
+                    collapsedTitle = "GitHub Push - DNT • $joinedParts"
+                    collapsedBody = "${top.title}: ${top.body}"
+                }
+            }
+
+            val collapsedRv = buildCustomRemoteViews(
+                context,
+                collapsedTitle,
+                collapsedBody,
+                primaryStatus,
+                primaryProgress
+            )
+
+            val expandedLines = mutableListOf<String>()
+            for (e in entriesSnapshot.take(6)) {
+                val icon = when (e.status) {
+                    "building" -> "⏳"
+                    "error" -> "❌"
+                    else -> "✅"
+                }
+                expandedLines.add("$icon ${e.title} — ${e.body}")
+            }
+            if (watcherTitle.isNotEmpty()) {
+                expandedLines.add("🔍 $watcherTitle: $watcherBody")
+            }
+
+            val expandedRv = RemoteViews(context.packageName, R.layout.notif_build_expanded).apply {
+                setImageViewResource(R.id.notif_app_icon, R.drawable.ic_notif_app_icon)
+                if (primaryStatus == "idle") {
+                    setViewVisibility(R.id.notif_status_icon, View.GONE)
+                } else {
+                    setViewVisibility(R.id.notif_status_icon, View.VISIBLE)
+                    setImageViewBitmap(R.id.notif_status_icon, createStatusBadgeBitmap(primaryStatus))
+                }
+                setTextViewText(R.id.notif_title, collapsedTitle)
+                setTextViewText(R.id.notif_body, collapsedBody)
+                if (primaryStatus == "building" && primaryProgress in 0..100) {
+                    setViewVisibility(R.id.notif_progress, View.VISIBLE)
+                    setProgressBar(R.id.notif_progress, 100, primaryProgress, false)
+                } else {
+                    setViewVisibility(R.id.notif_progress, View.GONE)
+                }
+                if (expandedLines.isNotEmpty()) {
+                    setViewVisibility(R.id.notif_expanded_lines, View.VISIBLE)
+                    setTextViewText(R.id.notif_expanded_lines, expandedLines.joinToString("\\n"))
+                } else {
+                    setViewVisibility(R.id.notif_expanded_lines, View.GONE)
+                }
+            }
+
+            return NotificationCompat.Builder(context, CHANNEL_MONITOR)
+                .setContentTitle(collapsedTitle)
+                .setContentText(collapsedBody)
+                .setSmallIcon(statusSmallIcon(if (primaryStatus == "idle") "building" else primaryStatus))
+                .setColor(statusColor(if (primaryStatus == "idle") "building" else primaryStatus))
+                .setCustomContentView(collapsedRv)
+                .setCustomBigContentView(expandedRv)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setContentIntent(pendingIntent)
+                .build()
+        }
     }
 
     private val heartbeatHandler = Handler(Looper.getMainLooper())
@@ -493,21 +702,9 @@ class BuildMonitorService : Service() {
         }
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, pendingFlags)
 
-        val customViews = buildCustomRemoteViews(this, title, body, "idle")
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_MONITOR)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setSmallIcon(statusSmallIcon("building"))
-            .setColor(statusColor("building"))
-            .setCustomContentView(customViews)
-            .setCustomBigContentView(customViews)
-            .setGroup(GROUP_KEY_WATCHER)
-            .setSortKey("z_watcher")
-            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(pendingIntent)
-            .build()
+        watcherTitle = title
+        watcherBody = body
+        val notification: Notification = buildUnifiedNotification(this, pendingIntent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID_SERVICE, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -916,157 +1113,68 @@ class MainActivity : FlutterActivity() {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        val pendingIntent = PendingIntent.getActivity(this, id, openIntent, pendingFlags)
+        val unifiedPendingIntent = PendingIntent.getActivity(
+            this,
+            BuildMonitorService.NOTIF_ID_SERVICE,
+            openIntent,
+            pendingFlags
+        )
 
-        val appIconBitmap = BitmapFactory.decodeResource(resources, R.drawable.ic_notif_app_icon)
-        val customViews = BuildMonitorService.buildCustomRemoteViews(this, title, body, status, progress)
-        val builder = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
-            .setSmallIcon(BuildMonitorService.statusSmallIcon(status))
-            .setLargeIcon(appIconBitmap)
-            .setColor(BuildMonitorService.statusColor(status))
-            .setContentTitle(title)
-            .setContentText(body)
-            .setCustomContentView(customViews)
-            .setCustomBigContentView(customViews)
-            .setCustomHeadsUpContentView(customViews)
-            .setGroup(BuildMonitorService.GROUP_KEY_BUILDS)
-            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOnlyAlertOnce(silentUpdate)
-            .setSilent(silentUpdate)
-            .setWhen(System.currentTimeMillis())
-            .setShowWhen(true)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-
-        if (!silentUpdate) {
-            builder.setDefaults(NotificationCompat.DEFAULT_ALL)
+        // 1) Record/update this repo inside the SINGLE unified expandable notification card
+        synchronized(BuildMonitorService.unifiedAlerts) {
+            // Re-insert so the most recent update moves to the top of the expanded list
+            BuildMonitorService.unifiedAlerts.remove(id)
+            BuildMonitorService.unifiedAlerts[id] = BuildMonitorService.UnifiedEntry(
+                title = title,
+                body = body,
+                status = status,
+                progress = progress
+            )
+            // Keep max 6 most recent items so the expanded card stays crisp
+            while (BuildMonitorService.unifiedAlerts.size > 6) {
+                val oldestKey = BuildMonitorService.unifiedAlerts.keys.first()
+                BuildMonitorService.unifiedAlerts.remove(oldestKey)
+            }
         }
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        // Cancel previous state first so HyperOS/Android always triggers a fresh heads-up banner on completion/error
-        if (status == "success" || status == "error") {
-            manager.cancel(id)
-        }
-        manager.notify(id, builder.build())
-        if (silentUpdate) {
-            updateBuildGroupSummary(manager, id, title, body, status, appIconBitmap)
-        } else {
-            // Delay silent group summary slightly so HyperOS never swallows the child's heads-up floating banner
-            Handler(Looper.getMainLooper()).postDelayed({
-                try {
-                    updateBuildGroupSummary(manager, id, title, body, status, appIconBitmap)
-                } catch (_: Exception) {}
-            }, 600L)
-        }
-    }
+        val unifiedNotif = BuildMonitorService.buildUnifiedNotification(this, unifiedPendingIntent)
+        manager.notify(BuildMonitorService.NOTIF_ID_SERVICE, unifiedNotif)
+        manager.cancel(BuildMonitorService.NOTIF_ID_GROUP_SUMMARY)
 
-    private fun updateBuildGroupSummary(
-        manager: NotificationManager,
-        latestId: Int,
-        latestTitle: String,
-        latestBody: String,
-        latestStatus: String,
-        appIconBitmap: android.graphics.Bitmap?
-    ) {
-        synchronized(activeAlertSummaries) {
-            activeAlertSummaries[latestId] = Triple(latestTitle, latestBody, latestStatus)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val liveIds = manager.activeNotifications
-                    .map { it.id }
-                    .filter {
-                        it != BuildMonitorService.NOTIF_ID_GROUP_SUMMARY &&
-                            it != BuildMonitorService.NOTIF_ID_SERVICE &&
-                            it != BuildMonitorService.NOTIF_ID_UPDATE_READY
-                    }
-                    .toSet()
-                val staleKeys = activeAlertSummaries.keys.filter { it !in liveIds && it != latestId }
-                staleKeys.forEach { activeAlertSummaries.remove(it) }
-            }
-
-            val watcherAlive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                manager.activeNotifications.any { it.id == BuildMonitorService.NOTIF_ID_SERVICE }
-            } else {
-                false
-            }
-            val totalInGroup = activeAlertSummaries.size + (if (watcherAlive) 1 else 0)
-            if (totalInGroup < 2) {
-                manager.cancel(BuildMonitorService.NOTIF_ID_GROUP_SUMMARY)
-                return
-            }
-
-            var buildingCount = 0
-            var successCount = 0
-            var errorCount = 0
-            val inbox = NotificationCompat.InboxStyle()
-            val entries = activeAlertSummaries.values.toList().reversed()
-            for ((_, _, st) in entries) {
-                when (st) {
-                    "building" -> buildingCount++
-                    "error" -> errorCount++
-                    else -> successCount++
-                }
-            }
-            for ((t, b, st) in entries.take(6)) {
-                val prefix = when (st) {
-                    "building" -> "⏳"
-                    "error" -> "❌"
-                    else -> "✅"
-                }
-                inbox.addLine("$prefix $t • $b")
-            }
-
-            val parts = mutableListOf<String>()
-            if (buildingCount > 0) parts.add("$buildingCount đang build")
-            if (successCount > 0) parts.add("$successCount hoàn thành")
-            if (errorCount > 0) parts.add("$errorCount bị lỗi")
-            val summaryText = parts.joinToString(" • ")
-
-            inbox.setBigContentTitle("GitHub Push - DNT")
-            inbox.setSummaryText(summaryText)
-
-            val summaryIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("open_tab", "projects")
-            }
-            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            val summaryPendingIntent = PendingIntent.getActivity(
+        // 2) For fresh non-silent alerts, fire a 5.5s auto-expiring heads-up banner so it pops up on screen
+        //    and then vanishes automatically, leaving ONLY the 1 unified expandable card in the shade!
+        if (!silentUpdate) {
+            val headsupPendingIntent = PendingIntent.getActivity(
                 this,
-                BuildMonitorService.NOTIF_ID_GROUP_SUMMARY,
-                summaryIntent,
+                BuildMonitorService.NOTIF_ID_HEADSUP,
+                openIntent,
                 pendingFlags
             )
-
-            val summaryStatus = when {
-                buildingCount > 0 -> "building"
-                errorCount > 0 -> "error"
-                else -> "success"
-            }
-
-            val summaryNotif = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
-                .setSmallIcon(BuildMonitorService.statusSmallIcon(summaryStatus))
+            val appIconBitmap = BitmapFactory.decodeResource(resources, R.drawable.ic_notif_app_icon)
+            val customViews = BuildMonitorService.buildCustomRemoteViews(this, title, body, status, progress)
+            val headsup = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
+                .setSmallIcon(BuildMonitorService.statusSmallIcon(status))
                 .setLargeIcon(appIconBitmap)
-                .setColor(BuildMonitorService.statusColor(summaryStatus))
-                .setContentTitle("GitHub Push - DNT")
-                .setContentText(summaryText)
-                .setStyle(inbox)
-                .setGroup(BuildMonitorService.GROUP_KEY_BUILDS)
-                .setGroupSummary(true)
-                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
-                .setOnlyAlertOnce(true)
-                .setSilent(true)
+                .setColor(BuildMonitorService.statusColor(status))
+                .setContentTitle(title)
+                .setContentText(body)
+                .setCustomContentView(customViews)
+                .setCustomBigContentView(customViews)
+                .setCustomHeadsUpContentView(customViews)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
                 .setAutoCancel(true)
-                .setContentIntent(summaryPendingIntent)
+                .setTimeoutAfter(5500L)
+                .setContentIntent(headsupPendingIntent)
                 .build()
 
-            manager.notify(BuildMonitorService.NOTIF_ID_GROUP_SUMMARY, summaryNotif)
+            manager.cancel(BuildMonitorService.NOTIF_ID_HEADSUP)
+            manager.notify(BuildMonitorService.NOTIF_ID_HEADSUP, headsup)
         }
     }
 
@@ -1429,6 +1537,7 @@ def main():
     write_text(os.path.join(RES_DIR, "drawable", "ic_stat_done.xml"), IC_STAT_DONE_XML)
     write_text(os.path.join(RES_DIR, "drawable", "ic_stat_error.xml"), IC_STAT_ERROR_XML)
     write_text(os.path.join(RES_DIR, "layout", "notif_build_status.xml"), NOTIF_BUILD_STATUS_XML)
+    write_text(os.path.join(RES_DIR, "layout", "notif_build_expanded.xml"), NOTIF_BUILD_EXPANDED_XML)
     clean_old_kotlin_activities()
     write_text(os.path.join(KOTLIN_PKG_DIR, "BuildMonitorService.kt"), BUILD_MONITOR_SERVICE_KT)
     write_text(os.path.join(KOTLIN_PKG_DIR, "MainActivity.kt"), MAIN_ACTIVITY_KT)
