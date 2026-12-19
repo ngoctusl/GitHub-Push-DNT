@@ -240,9 +240,9 @@ class BuildMonitorService : Service() {
 
     companion object {
         const val CHANNEL_MONITOR = "dnt_build_monitor_channel"
-        const val CHANNEL_ALERT = "dnt_build_alert_v2"
-        const val GROUP_KEY_BUILDS = "com.dnt.github_push_dnt.ALL"
-        const val GROUP_KEY_WATCHER = "com.dnt.github_push_dnt.ALL"
+        const val CHANNEL_ALERT = "dnt_build_alert_v3"
+        const val GROUP_KEY_BUILDS = "com.dnt.github_push_dnt.BUILDS"
+        const val GROUP_KEY_WATCHER = "com.dnt.github_push_dnt.WATCHER"
         const val GROUP_KEY_UPDATE = "com.dnt.github_push_dnt.APP_UPDATE"
         const val NOTIF_ID_GROUP_SUMMARY = 9000
         const val NOTIF_ID_SERVICE = 9001
@@ -537,6 +537,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
@@ -925,6 +927,7 @@ class MainActivity : FlutterActivity() {
             .setContentText(body)
             .setCustomContentView(customViews)
             .setCustomBigContentView(customViews)
+            .setCustomHeadsUpContentView(customViews)
             .setGroup(BuildMonitorService.GROUP_KEY_BUILDS)
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -947,7 +950,16 @@ class MainActivity : FlutterActivity() {
             manager.cancel(id)
         }
         manager.notify(id, builder.build())
-        updateBuildGroupSummary(manager, id, title, body, status, appIconBitmap)
+        if (silentUpdate) {
+            updateBuildGroupSummary(manager, id, title, body, status, appIconBitmap)
+        } else {
+            // Delay silent group summary slightly so HyperOS never swallows the child's heads-up floating banner
+            Handler(Looper.getMainLooper()).postDelayed({
+                try {
+                    updateBuildGroupSummary(manager, id, title, body, status, appIconBitmap)
+                } catch (_: Exception) {}
+            }, 500L)
+        }
     }
 
     private fun updateBuildGroupSummary(
@@ -974,13 +986,7 @@ class MainActivity : FlutterActivity() {
                 staleKeys.forEach { activeAlertSummaries.remove(it) }
             }
 
-            val watcherAlive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                manager.activeNotifications.any { it.id == BuildMonitorService.NOTIF_ID_SERVICE }
-            } else {
-                false
-            }
-            val totalInGroup = activeAlertSummaries.size + (if (watcherAlive) 1 else 0)
-            if (totalInGroup < 2) {
+            if (activeAlertSummaries.size < 2) {
                 manager.cancel(BuildMonitorService.NOTIF_ID_GROUP_SUMMARY)
                 return
             }
@@ -1090,6 +1096,7 @@ class MainActivity : FlutterActivity() {
             .setContentText(body)
             .setCustomContentView(customViews)
             .setCustomBigContentView(customViews)
+            .setCustomHeadsUpContentView(customViews)
             .setGroup(BuildMonitorService.GROUP_KEY_UPDATE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
