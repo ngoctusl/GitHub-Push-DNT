@@ -6,12 +6,27 @@ import 'github_api_service.dart';
 import 'native_bridge_service.dart';
 import 'storage_service.dart';
 
+class BuildProgressEstimate {
+  final int percent;
+  final String elapsedLabel;
+  final int avgSeconds;
+  final bool isQueued;
+
+  const BuildProgressEstimate({
+    required this.percent,
+    required this.elapsedLabel,
+    required this.avgSeconds,
+    required this.isQueued,
+  });
+}
+
 class BuildMonitorManager extends ChangeNotifier {
   final GitHubApiService api;
   final StorageService storage;
   final NativeBridgeService nativeBridge;
 
   Timer? _pollTimer;
+  Timer? _progressTickTimer;
   bool _isPolling = false;
   bool _serviceRunning = false;
   bool _initialBaselineDone = false;
@@ -118,6 +133,91 @@ class BuildMonitorManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  static String formatElapsed(int seconds) {
+    if (seconds < 60) return '${seconds}s';
+    final mins = seconds ~/ 60;
+    final rem = seconds % 60;
+    return '${mins}p${rem.toString().padLeft(2, '0')}s';
+  }
+
+  /// Estimates live build percentage from this repo's historical successful build durations.
+  BuildProgressEstimate estimateBuildProgress(String fullName, WorkflowRunInfo run) {
+    final runs = _runsByRepo[fullName] ?? const <WorkflowRunInfo>[];
+    final durations = <int>[];
+    for (final r in runs) {
+      if (r.isSuccess && r.createdAt != null && r.updatedAt != null) {
+        final d = r.updatedAt!.difference(r.createdAt!).inSeconds;
+        if (d >= 30 && d <= 1800) durations.add(d);
+      }
+      if (durations.length >= 3) break;
+    }
+    final avgSec = durations.isEmpty
+        ? 165
+        : (durations.reduce((a, b) => a + b) ~/ durations.length).clamp(45, 900);
+
+    final start = run.createdAt ?? run.updatedAt ?? DateTime.now();
+    final elapsed = DateTime.now().difference(start).inSeconds.clamp(0, 3600);
+    final isQueued = run.status == 'queued';
+
+    int pct;
+    if (isQueued) {
+      pct = (3 + (elapsed ~/ 5)).clamp(3, 8);
+    } else if (elapsed < avgSec * 0.92) {
+      pct = ((elapsed / avgSec) * 100).round().clamp(6, 92);
+    } else if (elapsed < avgSec * 1.4) {
+      final overRatio = (elapsed - avgSec * 0.92) / (avgSec * 0.48);
+      pct = (92 + (overRatio * 5).round()).clamp(92, 97);
+    } else {
+      pct = 98;
+    }
+
+    return BuildProgressEstimate(
+      percent: pct,
+      elapsedLabel: formatElapsed(elapsed),
+      avgSeconds: avgSec,
+      isQueued: isQueued,
+    );
+  }
+
+  void _syncProgressTickTimer() {
+    if (activeRunningCount > 0) {
+      if (_progressTickTimer != null && _progressTickTimer!.isActive) return;
+      _progressTickTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+        if (activeRunningCount == 0) {
+          _progressTickTimer?.cancel();
+          _progressTickTimer = null;
+          return;
+        }
+        notifyListeners();
+        // Silently update progress % & horizontal bar on active build notifications
+        for (final entry in _runsByRepo.entries) {
+          if (entry.value.isEmpty) continue;
+          final latest = entry.value.first;
+          if (!latest.isRunning) continue;
+          final fullName = entry.key;
+          final repo = fullName.split('/').last;
+          final prevVer = _latestReleaseByRepo[fullName]?.tagName;
+          final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+          final transition = _formatVersionTransition(prevVer, targetVer);
+          final est = estimateBuildProgress(fullName, latest);
+          nativeBridge.showAlertNotification(
+            id: _repoNotifId(fullName),
+            title: repo,
+            body: '$transition${_filesSuffix(fullName)} • ${est.percent}% (${est.elapsedLabel})',
+            status: 'building',
+            isError: false,
+            openTab: 'projects',
+            progress: est.percent,
+            silentUpdate: true,
+          );
+        }
+      });
+    } else {
+      _progressTickTimer?.cancel();
+      _progressTickTimer = null;
+    }
+  }
+
   static int _repoNotifId(String fullName) => (fullName.hashCode.abs() % 80000) + 1000;
 
   String _filesSuffix(String fullName) {
@@ -147,10 +247,11 @@ class BuildMonitorManager extends ChangeNotifier {
     await nativeBridge.showAlertNotification(
       id: _repoNotifId(fullName),
       title: repoName,
-      body: '$transition${_filesSuffix(fullName)} • Đang build',
+      body: '$transition${_filesSuffix(fullName)} • 5% (Đang khởi tạo)',
       status: 'building',
       isError: false,
       openTab: 'projects',
+      progress: 5,
     );
     await nativeBridge.startMonitorService(
       title: 'GitHub Push - DNT',
@@ -258,13 +359,15 @@ class BuildMonitorManager extends ChangeNotifier {
           if (latest.isRunning) {
             final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
             final transition = _formatVersionTransition(prevVer, targetVer);
+            final est = estimateBuildProgress(fullName, latest);
             await nativeBridge.showAlertNotification(
               id: _repoNotifId(fullName),
               title: repo,
-              body: '$transition${_filesSuffix(fullName)} • Đang build',
+              body: '$transition${_filesSuffix(fullName)} • ${est.percent}% (${est.elapsedLabel})',
               status: 'building',
               isError: false,
               openTab: 'projects',
+              progress: est.percent,
             );
           } else if (latest.isSuccess) {
             _lastPushedFilesByRepo.remove(fullName);
@@ -313,6 +416,7 @@ class BuildMonitorManager extends ChangeNotifier {
       if (!silentFirstLoad && !latest.isRunning) {
         await _syncForegroundServiceState();
       }
+      _syncProgressTickTimer();
       notifyListeners();
     } catch (_) {}
   }
@@ -398,6 +502,7 @@ class BuildMonitorManager extends ChangeNotifier {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _progressTickTimer?.cancel();
     super.dispose();
   }
 }

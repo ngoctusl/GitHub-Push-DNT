@@ -68,6 +68,8 @@ class NativeBridgeService {
     bool isError = false,
     String? status,
     String openTab = 'projects',
+    int? progress,
+    bool silentUpdate = false,
   }) async {
     final effectiveStatus = status ?? (isError ? 'error' : 'success');
     try {
@@ -78,6 +80,8 @@ class NativeBridgeService {
         'isError': isError || effectiveStatus == 'error',
         'status': effectiveStatus,
         'openTab': openTab,
+        if (progress != null) 'progress': progress,
+        'silentUpdate': silentUpdate,
       });
     } catch (_) {}
   }

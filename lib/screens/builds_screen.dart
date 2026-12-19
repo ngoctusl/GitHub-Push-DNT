@@ -407,11 +407,17 @@ class _BuildsScreenState extends State<BuildsScreen> {
     final Color accent;
     final IconData statusIcon;
     final String statusLabel;
+    final progressEst = run.isRunning
+        ? widget.monitor.estimateBuildProgress(item.repoFullName, run)
+        : null;
 
     if (run.isRunning) {
       accent = const Color(0xFF0284C7);
       statusIcon = Icons.sync;
-      statusLabel = run.status == 'queued' ? 'Đang chờ' : 'Đang build';
+      final baseLabel = run.status == 'queued' ? 'Đang chờ' : 'Đang build';
+      statusLabel = progressEst != null
+          ? '$baseLabel • ${progressEst.percent}%'
+          : baseLabel;
     } else if (run.isSuccess) {
       accent = const Color(0xFF16A34A);
       statusIcon = Icons.check_circle;
@@ -475,42 +481,74 @@ class _BuildsScreenState extends State<BuildsScreen> {
             ),
             subtitle: Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (rel != null && rel.tagName.isNotEmpty) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF16A34A).withAlpha(22),
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: Text(
-                        rel.tagName,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF16A34A),
+                  Row(
+                    children: [
+                      if (rel != null && rel.tagName.isNotEmpty) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF16A34A).withAlpha(22),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            rel.tagName,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF16A34A),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Expanded(
+                        child: Text(
+                          run.commitMessage.split('\n').first,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                  Expanded(
-                    child: Text(
-                      run.commitMessage.split('\n').first,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      const SizedBox(width: 6),
+                      Text(
+                        _formatTime(run.updatedAt ?? run.createdAt),
+                        style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.outline),
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    ],
+                  ),
+                  if (progressEst != null) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: progressEst.percent / 100.0,
+                              minHeight: 5,
+                              backgroundColor: accent.withAlpha(35),
+                              valueColor: AlwaysStoppedAnimation<Color>(accent),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          progressEst.elapsedLabel,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: accent,
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _formatTime(run.updatedAt ?? run.createdAt),
-                    style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.outline),
-                  ),
+                  ],
                 ],
               ),
             ),

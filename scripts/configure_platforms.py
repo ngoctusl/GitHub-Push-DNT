@@ -151,6 +151,18 @@ NOTIF_BUILD_STATUS_XML = """<?xml version="1.0" encoding="utf-8"?>
             android:maxLines="2"
             android:textAppearance="@style/TextAppearance.Compat.Notification.Info"
             android:textSize="13sp" />
+
+        <ProgressBar
+            android:id="@+id/notif_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="4dp"
+            android:layout_marginTop="6dp"
+            android:max="100"
+            android:progress="0"
+            android:progressTint="#2563EB"
+            android:progressBackgroundTint="#332563EB"
+            android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>
 """
@@ -199,6 +211,7 @@ import android.graphics.RectF
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.view.View
 import android.widget.RemoteViews
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -331,11 +344,23 @@ class BuildMonitorService : Service() {
             return bmp
         }
 
-        fun buildCustomRemoteViews(context: Context, title: String, body: String, status: String): RemoteViews {
+        fun buildCustomRemoteViews(
+            context: Context,
+            title: String,
+            body: String,
+            status: String,
+            progress: Int = -1
+        ): RemoteViews {
             return RemoteViews(context.packageName, R.layout.notif_build_status).apply {
                 setImageViewBitmap(R.id.notif_status_icon, createStatusBadgeBitmap(status))
                 setTextViewText(R.id.notif_title, title)
                 setTextViewText(R.id.notif_body, body)
+                if (status == "building" && progress in 0..100) {
+                    setViewVisibility(R.id.notif_progress, View.VISIBLE)
+                    setProgressBar(R.id.notif_progress, 100, progress, false)
+                } else {
+                    setViewVisibility(R.id.notif_progress, View.GONE)
+                }
             }
         }
     }
@@ -459,7 +484,9 @@ class MainActivity : FlutterActivity() {
                     val isError = call.argument<Boolean>("isError") ?: false
                     val status = call.argument<String>("status") ?: if (isError) "error" else "success"
                     val openTab = call.argument<String>("openTab") ?: "projects"
-                    showAlertNotification(id, title, body, status, openTab)
+                    val progress = call.argument<Int>("progress") ?: -1
+                    val silentUpdate = call.argument<Boolean>("silentUpdate") ?: false
+                    showAlertNotification(id, title, body, status, openTab, progress, silentUpdate)
                     result.success(true)
                 }
                 "startMonitorService" -> {
@@ -729,7 +756,15 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
-    private fun showAlertNotification(id: Int, title: String, body: String, status: String, openTab: String = "projects") {
+    private fun showAlertNotification(
+        id: Int,
+        title: String,
+        body: String,
+        status: String,
+        openTab: String = "projects",
+        progress: Int = -1,
+        silentUpdate: Boolean = false
+    ) {
         BuildMonitorService.ensureChannels(this)
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -742,7 +777,7 @@ class MainActivity : FlutterActivity() {
         }
         val pendingIntent = PendingIntent.getActivity(this, id, openIntent, pendingFlags)
 
-        val customViews = BuildMonitorService.buildCustomRemoteViews(this, title, body, status)
+        val customViews = BuildMonitorService.buildCustomRemoteViews(this, title, body, status, progress)
         val builder = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
             .setSmallIcon(BuildMonitorService.statusSmallIcon(status))
             .setColor(BuildMonitorService.statusColor(status))
@@ -753,12 +788,16 @@ class MainActivity : FlutterActivity() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setOnlyAlertOnce(false)
+            .setOnlyAlertOnce(silentUpdate)
+            .setSilent(silentUpdate)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+
+        if (!silentUpdate) {
+            builder.setDefaults(NotificationCompat.DEFAULT_ALL)
+        }
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         // Cancel previous state first so HyperOS/Android always triggers a fresh heads-up banner on completion/error
