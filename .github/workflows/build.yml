@@ -42,7 +42,7 @@ jobs:
 
       - name: Set up Python & Pillow
         run: |
-          python3 -m pip install --quiet pillow || true
+          python3 -m pip install --break-system-packages --quiet pillow || sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil || true
 
       - name: Generate Android platform skeleton
         run: |

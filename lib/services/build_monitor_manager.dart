@@ -118,6 +118,8 @@ class BuildMonitorManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  static int _repoNotifId(String fullName) => (fullName.hashCode.abs() % 80000) + 1000;
+
   String _filesSuffix(String fullName) {
     final count = _lastPushedFilesByRepo[fullName];
     return (count != null && count > 0) ? ' • $count tệp' : '';
@@ -140,9 +142,19 @@ class BuildMonitorManager extends ChangeNotifier {
         ? (rawTarget.startsWith('v') ? rawTarget : 'v$rawTarget')
         : 'Bản mới';
     final transition = _formatVersionTransition(currentVer, targetLabel);
-    await nativeBridge.startMonitorService(
+
+    // Fire ONE clean build notification for this repo (will be replaced in-place by Done/Error using same ID!)
+    await nativeBridge.showAlertNotification(
+      id: _repoNotifId(fullName),
       title: repoName,
-      body: '$transition${_filesSuffix(fullName)}',
+      body: '$transition${_filesSuffix(fullName)} • Đang build',
+      status: 'building',
+      isError: false,
+      openTab: 'projects',
+    );
+    await nativeBridge.startMonitorService(
+      title: 'GitHub Push - DNT',
+      body: 'Đang theo dõi tiến trình build nền...',
     );
     _serviceRunning = true;
     notifyListeners();
@@ -242,7 +254,7 @@ class BuildMonitorManager extends ChangeNotifier {
             final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
             final transition = _formatVersionTransition(prevVer, targetVer);
             await nativeBridge.showAlertNotification(
-              id: latest.id % 100000,
+              id: _repoNotifId(fullName),
               title: repo,
               body: '$transition${_filesSuffix(fullName)} • Đang build',
               status: 'building',
@@ -258,7 +270,7 @@ class BuildMonitorManager extends ChangeNotifier {
                 : (_extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}');
             final transition = _formatVersionTransition(prevVer, newVer);
             await nativeBridge.showAlertNotification(
-              id: latest.id % 100000,
+              id: _repoNotifId(fullName),
               title: repo,
               body: '$transition • Hoàn thành',
               status: 'success',
@@ -278,7 +290,7 @@ class BuildMonitorManager extends ChangeNotifier {
                 ? '$transition • Lỗi: $failedStep'
                 : '$transition • Build bị lỗi';
             await nativeBridge.showAlertNotification(
-              id: latest.id % 100000,
+              id: _repoNotifId(fullName),
               title: repo,
               body: bodyText,
               status: 'error',
@@ -292,6 +304,9 @@ class BuildMonitorManager extends ChangeNotifier {
       if (latest.isSuccess) {
         final rel = await api.getLatestRelease(owner, repo);
         _latestReleaseByRepo[fullName] = rel;
+      }
+      if (!silentFirstLoad && !latest.isRunning) {
+        await _syncForegroundServiceState();
       }
       notifyListeners();
     } catch (_) {}
@@ -351,27 +366,10 @@ class BuildMonitorManager extends ChangeNotifier {
   Future<void> _syncForegroundServiceState() async {
     final running = allRuns.where((r) => r.isRunning).toList();
     if (running.isNotEmpty) {
-      final first = running.first;
-      final firstRepo = first.repoFullName.split('/').last;
-      if (running.length == 1) {
-        final curVer = _latestReleaseByRepo[first.repoFullName]?.tagName;
-        final targetVer = _extractVersionHint(first.commitMessage) ?? '#${first.runNumber}';
-        await nativeBridge.startMonitorService(
-          title: firstRepo,
-          body: '${_formatVersionTransition(curVer, targetVer)}${_filesSuffix(first.repoFullName)}',
-        );
-      } else {
-        final details = running.map((r) {
-          final name = r.repoFullName.split('/').last;
-          final curVer = _latestReleaseByRepo[r.repoFullName]?.tagName;
-          final targetVer = _extractVersionHint(r.commitMessage) ?? '#${r.runNumber}';
-          return '$name (${_formatVersionTransition(curVer, targetVer)})';
-        }).join(' • ');
-        await nativeBridge.startMonitorService(
-          title: '$firstRepo (+${running.length - 1} dự án)',
-          body: details,
-        );
-      }
+      await nativeBridge.startMonitorService(
+        title: 'GitHub Push - DNT',
+        body: 'Đang theo dõi ${running.length} dự án đang build nền...',
+      );
       _serviceRunning = true;
       notifyListeners();
     } else {
