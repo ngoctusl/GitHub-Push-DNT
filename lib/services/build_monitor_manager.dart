@@ -183,9 +183,12 @@ class BuildMonitorManager extends ChangeNotifier {
     );
   }
 
+  int _notifProgressTickCount = 0;
+
   void _syncProgressTickTimer() {
     if (activeRunningCount > 0) {
       if (_progressTickTimer != null && _progressTickTimer!.isActive) return;
+      _notifProgressTickCount = 0;
       _progressTickTimer = Timer.periodic(const Duration(seconds: 3), (_) {
         if (activeRunningCount == 0) {
           _progressTickTimer?.cancel();
@@ -193,7 +196,9 @@ class BuildMonitorManager extends ChangeNotifier {
           return;
         }
         notifyListeners();
-        // Silently update progress % & horizontal bar on active build notifications
+        // Update Android system notification calmly every 12s (every 4th UI tick) to prevent visual jumping
+        _notifProgressTickCount++;
+        if (_notifProgressTickCount % 4 != 0) return;
         for (final entry in _runsByRepo.entries) {
           if (entry.value.isEmpty) continue;
           final latest = entry.value.first;

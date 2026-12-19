@@ -341,7 +341,8 @@ class BuildMonitorService : Service() {
     )
 
     companion object {
-        const val CHANNEL_MONITOR = "dnt_build_monitor_channel"
+        const val CHANNEL_MONITOR = "dnt_build_monitor_min_v4"
+        const val CHANNEL_PROGRESS = "dnt_build_progress_silent_v1"
         const val CHANNEL_ALERT = "dnt_build_alert_v3"
         const val GROUP_KEY_BUILDS = "com.dnt.github_push_dnt.BUILDS"
         const val GROUP_KEY_WATCHER = "com.dnt.github_push_dnt.WATCHER"
@@ -350,7 +351,11 @@ class BuildMonitorService : Service() {
         const val NOTIF_ID_SERVICE = 9001
         const val NOTIF_ID_HEADSUP = 9002
         const val NOTIF_ID_UPDATE_READY = 88888
+        const val EXTRA_BUILD_STATUS = "dnt_build_status"
 
+        val notifStartTimes = HashMap<Int, Long>()
+        @Volatile
+        var lastSummarySignature: String = ""
         val unifiedAlerts = LinkedHashMap<Int, UnifiedEntry>()
         @Volatile
         var watcherTitle: String = "Đang canh thư mục ZIP mới"
@@ -366,15 +371,33 @@ class BuildMonitorService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+                try {
+                    manager.deleteNotificationChannel("dnt_build_monitor_channel")
+                } catch (_: Exception) {}
+
                 val monitorChannel = NotificationChannel(
                     CHANNEL_MONITOR,
-                    "Theo dõi Build nền",
+                    "Dịch vụ canh nền (Ẩn)",
                     NotificationManager.IMPORTANCE_MIN
                 ).apply {
-                    description = "Giữ kết nối theo dõi tiến trình GitHub Actions khi ẩn ứng dụng"
+                    description = "Giữ dịch vụ canh thư mục ZIP ở mức thấp nhất (ẩn trong More notifications)"
                     setShowBadge(false)
+                    enableVibration(false)
+                    setSound(null, null)
                 }
                 manager.createNotificationChannel(monitorChannel)
+
+                val progressChannel = NotificationChannel(
+                    CHANNEL_PROGRESS,
+                    "Tiến trình đang Build (Im lặng)",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Cập nhật phần trăm build nhẹ nhàng, không rung hay bật nổi"
+                    setShowBadge(false)
+                    enableVibration(false)
+                    setSound(null, null)
+                }
+                manager.createNotificationChannel(progressChannel)
 
                 val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
                 val audioAttrs = AudioAttributes.Builder()
@@ -547,7 +570,6 @@ class BuildMonitorService : Service() {
                 .setContentTitle(title)
                 .setContentText(body)
                 .setSmallIcon(R.drawable.ic_stat_upload)
-                .setLargeIcon(createBadgedAppIconBitmap(context, "idle"))
                 .setColor(0xFF2563EB.toInt())
                 .setGroup(GROUP_KEY_WATCHER)
                 .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -562,27 +584,44 @@ class BuildMonitorService : Service() {
             context: Context,
             pendingIntent: PendingIntent,
             lines: List<String>,
+            buildingCount: Int,
+            successCount: Int,
+            errorCount: Int,
             latestStatus: String
         ): Notification {
-            val count = lines.size.coerceAtLeast(1)
-            val summaryTitle = "GitHub Push - DNT ($count thông báo)"
-            val summaryText = lines.firstOrNull() ?: "Đang theo dõi các dự án GitHub"
+            val statusParts = mutableListOf<String>()
+            if (buildingCount > 0) statusParts.add("⏳ $buildingCount đang build")
+            if (successCount > 0) statusParts.add("✅ $successCount xong")
+            if (errorCount > 0) statusParts.add("❌ $errorCount lỗi")
+            val statusSummary = if (statusParts.isNotEmpty()) {
+                statusParts.joinToString(" • ")
+            } else {
+                "${lines.size.coerceAtLeast(1)} thông báo"
+            }
+
+            val summaryTitle = "GitHub Push - DNT • $statusSummary"
+            val summaryText = lines.firstOrNull() ?: statusSummary
             val inbox = NotificationCompat.InboxStyle()
                 .setBigContentTitle(summaryTitle)
-                .setSummaryText("$count dự án")
+                .setSummaryText(statusSummary)
             for (line in lines.take(6)) {
                 inbox.addLine(line)
             }
-            return NotificationCompat.Builder(context, CHANNEL_ALERT)
-                .setSmallIcon(statusSmallIcon(latestStatus))
-                .setLargeIcon(createBadgedAppIconBitmap(context, latestStatus))
-                .setColor(statusColor(latestStatus))
+            val summaryIconStatus = when {
+                errorCount > 0 -> "error"
+                buildingCount > 0 -> "building"
+                else -> latestStatus
+            }
+            return NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+                .setSmallIcon(statusSmallIcon(summaryIconStatus))
+                .setColor(statusColor(summaryIconStatus))
                 .setContentTitle(summaryTitle)
                 .setContentText(summaryText)
                 .setStyle(inbox)
                 .setGroup(GROUP_KEY_BUILDS)
                 .setGroupSummary(true)
                 .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
                 .setAutoCancel(true)
@@ -1091,19 +1130,41 @@ class MainActivity : FlutterActivity() {
             pendingFlags
         )
 
-        // Native Android/HyperOS child notification: individually swipeable + native group expand arrow
-        val childBuilder = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
+        // Keep stable timestamp per notification ID during silent progress updates so HyperOS never jumps/re-sorts
+        val now = System.currentTimeMillis()
+        val stableWhen = if (silentUpdate) {
+            synchronized(BuildMonitorService.notifStartTimes) {
+                BuildMonitorService.notifStartTimes[id] ?: now.also { BuildMonitorService.notifStartTimes[id] = it }
+            }
+        } else {
+            synchronized(BuildMonitorService.notifStartTimes) {
+                BuildMonitorService.notifStartTimes[id] = now
+            }
+            now
+        }
+
+        val statusPrefix = when (status) {
+            "building" -> "⏳ "
+            "error" -> "❌ "
+            else -> "✅ "
+        }
+        val channelId = if (silentUpdate) BuildMonitorService.CHANNEL_PROGRESS else BuildMonitorService.CHANNEL_ALERT
+        val extrasBundle = Bundle().apply {
+            putString(BuildMonitorService.EXTRA_BUILD_STATUS, status)
+        }
+
+        val childBuilder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(BuildMonitorService.statusSmallIcon(status))
-            .setLargeIcon(BuildMonitorService.createBadgedAppIconBitmap(this, status))
             .setColor(BuildMonitorService.statusColor(status))
-            .setContentTitle(title)
+            .setContentTitle("$statusPrefix$title")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .addExtras(extrasBundle)
             .setGroup(BuildMonitorService.GROUP_KEY_BUILDS)
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setWhen(System.currentTimeMillis())
+            .setWhen(stableWhen)
             .setShowWhen(true)
             .setOngoing(false)
             .setAutoCancel(true)
@@ -1128,8 +1189,12 @@ class MainActivity : FlutterActivity() {
         manager.cancel(BuildMonitorService.NOTIF_ID_HEADSUP)
         manager.notify(id, childBuilder.build())
 
-        // Collect active child notifications in GROUP_KEY_BUILDS to keep the native Group Summary accurate
+        // Inspect active child notifications in GROUP_KEY_BUILDS
         val summaryLines = mutableListOf<String>()
+        var buildingCount = 0
+        var successCount = 0
+        var errorCount = 0
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val activeChildren = manager.activeNotifications
                 .filter { sbn ->
@@ -1139,8 +1204,15 @@ class MainActivity : FlutterActivity() {
                         sbn.notification.group == BuildMonitorService.GROUP_KEY_BUILDS
                 }
                 .sortedByDescending { it.postTime }
+
             for (sbn in activeChildren) {
                 val extras = sbn.notification.extras
+                val st = extras.getString(BuildMonitorService.EXTRA_BUILD_STATUS) ?: "success"
+                when (st) {
+                    "building" -> buildingCount++
+                    "error" -> errorCount++
+                    else -> successCount++
+                }
                 val t = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString() ?: ""
                 val b = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString() ?: ""
                 if (t.isNotEmpty()) {
@@ -1148,14 +1220,28 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
-        if (summaryLines.isEmpty()) {
-            summaryLines.add("$title: $body")
+
+        // Only show Group Summary when >= 2 notifications exist; cancel when only 1 exists
+        if (summaryLines.size < 2) {
+            manager.cancel(BuildMonitorService.NOTIF_ID_GROUP_SUMMARY)
+            BuildMonitorService.lastSummarySignature = ""
+            return
         }
+
+        val summarySig = "${summaryLines.size}|$buildingCount|$successCount|$errorCount"
+        // Skip re-posting summary on silent progress ticks if counts didn't change (prevents flicker/jumping)
+        if (silentUpdate && summarySig == BuildMonitorService.lastSummarySignature) {
+            return
+        }
+        BuildMonitorService.lastSummarySignature = summarySig
 
         val summaryNotif = BuildMonitorService.buildGroupSummaryNotification(
             this,
             summaryPendingIntent,
             summaryLines,
+            buildingCount,
+            successCount,
+            errorCount,
             status
         )
         manager.notify(BuildMonitorService.NOTIF_ID_GROUP_SUMMARY, summaryNotif)
