@@ -380,7 +380,16 @@ class ZipAutoWatcherService extends ChangeNotifier {
         return true;
       }
     }
-    return lower.endsWith('.pyc') || lower.endsWith('.pyo');
+    return lower.endsWith('.pyc') ||
+        lower.endsWith('.pyo') ||
+        lower.endsWith('.apk') ||
+        lower.endsWith('.aab') ||
+        lower.endsWith('.apks') ||
+        lower.endsWith('.xapk') ||
+        lower.endsWith('.ipa') ||
+        lower.endsWith('.exe') ||
+        lower.endsWith('.msi') ||
+        lower.endsWith('.dmg');
   }
 
   static String? _extractVersionFromFiles(Map<String, Uint8List> files, String zipName) {
@@ -856,7 +865,11 @@ class ZipAutoWatcherService extends ChangeNotifier {
         }
       }
 
-      if (rawEntries.isEmpty) return false;
+      if (rawEntries.isEmpty) {
+        _processed.add(sig);
+        await storage.addProcessedZipSignature(sig);
+        return false;
+      }
 
       String? commonRoot;
       final roots = <String>{};
@@ -885,12 +898,41 @@ class ZipAutoWatcherService extends ChangeNotifier {
       final zipName = p.basename(file.path);
       final customRuleMatch = _matchCustomRuleByFilename(zipName);
 
-      final looksLikeProject = customRuleMatch != null ||
-          mapped.containsKey('pubspec.yaml') ||
-          mapped.containsKey('manifest.json') ||
-          mapped.containsKey('package.json') ||
-          mapped.containsKey('README.md') ||
-          mapped.keys.any((k) => k.startsWith('.github/workflows/'));
+      bool hasProjectManifest(Map<String, Uint8List> files) {
+        if (files.containsKey('pubspec.yaml') ||
+            files.containsKey('manifest.json') ||
+            files.containsKey('package.json') ||
+            files.containsKey('build.gradle') ||
+            files.containsKey('build.gradle.kts') ||
+            files.containsKey('pom.xml') ||
+            files.containsKey('pyproject.toml') ||
+            files.containsKey('requirements.txt') ||
+            files.containsKey('Cargo.toml') ||
+            files.containsKey('go.mod') ||
+            files.keys.any((k) => k.startsWith('.github/workflows/'))) {
+          return true;
+        }
+        return false;
+      }
+
+      bool hasSourceCodeFiles(Map<String, Uint8List> files) {
+        const codeExts = <String>[
+          '.dart', '.kt', '.java', '.py', '.js', '.ts', '.tsx', '.jsx',
+          '.html', '.css', '.scss', '.xml', '.gradle', '.sh', '.bat',
+          '.c', '.cpp', '.h', '.cs', '.swift', '.go', '.rs', '.php',
+          '.rb', '.sql', '.bas', '.cls', '.vba',
+        ];
+        for (final k in files.keys) {
+          final low = k.toLowerCase();
+          for (final ext in codeExts) {
+            if (low.endsWith(ext)) return true;
+          }
+        }
+        return false;
+      }
+
+      // Strictly require real project manifest or source code files inside the ZIP (never bypass via filename/custom rule)
+      final looksLikeProject = hasProjectManifest(mapped) || hasSourceCodeFiles(mapped);
       if (!looksLikeProject) {
         _processed.add(sig);
         await storage.addProcessedZipSignature(sig);
@@ -973,9 +1015,11 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
         final staged = <StagedFile>[];
         int changedCount = 0;
+        int overlapCount = 0;
         for (final entry in mapped.entries) {
           final localSha = GitHubApiService.computeGitBlobSha(entry.value);
           final remoteSha = remoteShas[entry.key];
+          if (remoteSha != null) overlapCount++;
           final status = remoteSha == null
               ? FileChangeStatus.added
               : (remoteSha != localSha
@@ -990,6 +1034,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
             selected: status != FileChangeStatus.unchanged,
           ));
         }
+        final noRepoOverlap = remoteShas.isNotEmpty && overlapCount == 0;
 
         if (changedCount == 0) {
           _processed.add(sig);
@@ -1010,12 +1055,14 @@ class ZipAutoWatcherService extends ChangeNotifier {
           }
         }
 
-        final safeForAuto = outcome.highConfidence && !pubspecNameConflict && !sameVersionWarning;
+        final safeForAuto = outcome.highConfidence && !pubspecNameConflict && !sameVersionWarning && !noRepoOverlap;
         final reasonText = pubspecNameConflict
             ? 'Cảnh báo: tên dự án trong mã nguồn khác với Repo — hãy kiểm tra lại!'
-            : (sameVersionWarning
-                ? 'Cảnh báo: ZIP trùng phiên bản v$detectedVersion đang có trên GitHub!'
-                : outcome.reason);
+            : (noRepoOverlap
+                ? 'Cảnh báo: không có tệp nào trùng đường dẫn mã nguồn trên Repo — chặn tự đẩy!'
+                : (sameVersionWarning
+                    ? 'Cảnh báo: ZIP trùng phiên bản v$detectedVersion đang có trên GitHub!'
+                    : outcome.reason));
 
         final pending = PendingZipUpdate(
           signature: sig,
@@ -1192,8 +1239,14 @@ class ZipAutoWatcherService extends ChangeNotifier {
         lastScanStatus = 'Đã đẩy ${targetRepo.name} (${item.changedCount} tệp, $cleanupNote).';
       }
     } catch (e) {
-      // Prevent stuck 0% "Phát hiện ZIP mới.." card & stop 15s re-push spam for 5 minutes
-      _failedPushCooldown[item.signature] = DateTime.now();
+      // Prevent stuck 0% card & stop re-push loops (HTTP 422 is permanent for this ZIP)
+      if (e is GitHubApiException && e.statusCode == 422) {
+        _processed.add(item.signature);
+        await storage.addProcessedZipSignature(item.signature);
+        _pendingUpdates.removeWhere((u) => u.signature == item.signature);
+      } else {
+        _failedPushCooldown[item.signature] = DateTime.now();
+      }
       final shortErr = e.toString().replaceAll('\n', ' ').trim();
       final clippedErr = shortErr.length > 160 ? '${shortErr.substring(0, 160)}...' : shortErr;
       lastScanStatus = 'Đẩy ${targetRepo.name} thất bại: $clippedErr';
