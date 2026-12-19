@@ -174,6 +174,124 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     );
   }
 
+  Future<void> _showCustomMaxZipSizeDialog() async {
+    final current = widget.zipWatcher.maxZipSizeMb;
+    final ctrl = TextEditingController(text: current <= 0 ? '0' : '$current');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cài dung lượng ZIP tối đa'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: ctrl,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: 'Dung lượng tối đa (MB)',
+                hintText: 'Nhập 0 để không giới hạn',
+                suffixText: 'MB',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Nhập 0 nếu muốn không giới hạn dung lượng. File ZIP vượt quá mức này sẽ bị bỏ qua khi tự quét.',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Lưu')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final parsed = int.tryParse(ctrl.text.trim()) ?? 200;
+      await widget.zipWatcher.setMaxZipSizeMb(parsed);
+    }
+  }
+
+  Future<void> _showAddZipRuleDialog() async {
+    if (widget.repos.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Hãy kết nối GitHub để tải danh sách dự án trước.')),
+      );
+      return;
+    }
+    GitHubRepo selectedRepo = widget.repos.first;
+    final kwCtrl = TextEditingController(text: selectedRepo.name);
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Thêm quy tắc canh tên ZIP'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<GitHubRepo>(
+                value: selectedRepo,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Chọn dự án (Repository)',
+                  border: OutlineInputBorder(),
+                ),
+                items: widget.repos
+                    .map((r) => DropdownMenuItem(
+                          value: r,
+                          child: Text(r.name, overflow: TextOverflow.ellipsis),
+                        ))
+                    .toList(),
+                onChanged: (r) {
+                  if (r != null) {
+                    setDlgState(() {
+                      selectedRepo = r;
+                      kwCtrl.text = r.name;
+                    });
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: kwCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Từ khóa trong tên file ZIP',
+                  hintText: 'VD: VnEdu-Tools hoặc Form-Timer',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Bất kỳ file ZIP nào chứa từ khóa này (không phân biệt hoa/thường/dấu) sẽ khớp thẳng vào Repo trên.',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Lưu quy tắc')),
+          ],
+        ),
+      ),
+    );
+
+    if (ok == true && kwCtrl.text.trim().isNotEmpty) {
+      await widget.zipWatcher.addRepoRule(kwCtrl.text.trim(), selectedRepo.fullName);
+    }
+  }
+
+  Widget _maxZipChip(ZipAutoWatcherService w, int mb, String label) {
+    return ChoiceChip(
+      label: Text(label, style: const TextStyle(fontSize: 12)),
+      selected: w.maxZipSizeMb == mb,
+      onSelected: (_) => w.setMaxZipSizeMb(mb),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListView(
@@ -314,11 +432,12 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
         ),
         const SizedBox(height: 12),
 
-        // Auto-Detect, Auto-Push & ZIP Cleanup Card
+        // Auto-Detect, Per-Project ZIP Rules & Cleanup Card
         AnimatedBuilder(
           animation: widget.zipWatcher,
           builder: (context, _) {
             final w = widget.zipWatcher;
+            final maxLabel = w.maxZipSizeMb <= 0 ? 'Không giới hạn' : '${w.maxZipSizeMb} MB';
             return Card(
               elevation: 0,
               shape: RoundedRectangleBorder(
@@ -348,7 +467,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       title: const Text('Tự canh thư mục khi tải ZIP mới'),
                       subtitle: Text(
                         w.hasPermission
-                            ? 'Tự nhận diện đúng Repo và kiểm tra phiên bản mới'
+                            ? 'Giới hạn ZIP tối đa: $maxLabel • Nhận diện sâu dự án'
                             : 'Cần cấp quyền "Quản lý tất cả tệp" để quét thư mục Download',
                       ),
                       value: w.enabled,
@@ -387,6 +506,85 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         if (set.isNotEmpty) w.setMode(set.first);
                       },
                     ),
+                    const Divider(height: 22),
+
+                    // Configurable max ZIP size
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Dung lượng file ZIP tối đa: $maxLabel',
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: _showCustomMaxZipSizeDialog,
+                          icon: const Icon(Icons.tune, size: 17),
+                          label: const Text('Tự nhập'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        _maxZipChip(w, 50, '50 MB'),
+                        _maxZipChip(w, 100, '100 MB'),
+                        _maxZipChip(w, 200, '200 MB'),
+                        _maxZipChip(w, 500, '500 MB'),
+                        _maxZipChip(w, 0, 'Không giới hạn'),
+                      ],
+                    ),
+                    const Divider(height: 22),
+
+                    // Per-project ZIP filename rules
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Canh theo tên file ZIP từng dự án:',
+                            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: _showAddZipRuleDialog,
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('Thêm quy tắc'),
+                        ),
+                      ],
+                    ),
+                    if (w.repoRules.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          'Chưa có quy tắc riêng (đang tự động nhận diện theo mã nguồn bên trong ZIP).',
+                          style: TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                      )
+                    else
+                      for (final entry in w.repoRules.entries)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.label_important_outline, size: 18),
+                          title: Text('"${entry.key}"', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                          subtitle: Text('-> ${entry.value}', style: const TextStyle(fontSize: 12)),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () => w.removeRepoRule(entry.key),
+                          ),
+                        ),
+                    if (w.repoRules.isNotEmpty)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: const Text('Chỉ quét file khớp quy tắc trên (siêu nhẹ máy)'),
+                        subtitle: const Text('Bỏ qua ngay mọi file ZIP linh tinh không cần mở ra'),
+                        value: w.strictRuleOnly,
+                        onChanged: (v) => w.setStrictRuleOnly(v),
+                      ),
+
                     const Divider(height: 22),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -471,7 +669,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         const Expanded(child: Text('Tần suất kiểm tra trạng thái build')),
@@ -530,7 +728,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
         ),
         const SizedBox(height: 12),
 
-        // In-App Auto Update Card (Zero raw URLs shown per user preference)
+        // In-App Auto Update Card (Self-update only, zero raw URLs shown)
         AnimatedBuilder(
           animation: widget.updater,
           builder: (context, _) {
@@ -568,7 +766,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Tự động tải nền bản cập nhật mới'),
-                      subtitle: const Text('Tải sẵn bản mới nhất và báo để bạn bấm Cập nhật'),
+                      subtitle: const Text('Chỉ tải cập nhật cho riêng GitHub Push - DNT'),
                       value: widget.updater.autoDownloadEnabled,
                       onChanged: (v) => widget.updater.setAutoDownload(v),
                     ),

@@ -10,13 +10,16 @@ class StorageService {
   static const String _keyUpdateRepo = 'dnt_update_repo';
   static const String _keyPollSeconds = 'gh_poll_seconds';
 
-  // Auto-ZIP watcher & cleanup preferences
+  // Auto-ZIP watcher, per-project rules & cleanup preferences
   static const String _keyAutoWatchEnabled = 'zip_auto_watch_enabled';
   static const String _keyAutoPushMode = 'zip_auto_push_mode'; // 'ask' or 'auto'
   static const String _keyWatchFolder = 'zip_watch_folder';
   static const String _keyProcessedZips = 'zip_processed_signatures';
   static const String _keyDeleteZipAfterPush = 'zip_delete_after_push';
   static const String _keyKeepLatestZipOnly = 'zip_keep_latest_only';
+  static const String _keyZipRepoRules = 'zip_repo_rules_json';
+  static const String _keyStrictRuleOnly = 'zip_strict_rule_only';
+  static const String _keyMaxZipSizeMb = 'zip_max_size_mb'; // 0 = unlimited
 
   Future<String?> getToken() async {
     final prefs = await SharedPreferences.getInstance();
@@ -176,5 +179,43 @@ class StorageService {
   Future<void> setKeepLatestZipOnly(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyKeepLatestZipOnly, enabled);
+  }
+
+  Future<Map<String, String>> getZipRepoRules() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyZipRepoRules);
+    if (raw == null || raw.isEmpty) return <String, String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
+      }
+    } catch (_) {}
+    return <String, String>{};
+  }
+
+  Future<void> saveZipRepoRules(Map<String, String> rules) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyZipRepoRules, jsonEncode(rules));
+  }
+
+  Future<bool> getStrictRuleOnly() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyStrictRuleOnly) ?? false;
+  }
+
+  Future<void> setStrictRuleOnly(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyStrictRuleOnly, enabled);
+  }
+
+  Future<int> getMaxZipSizeMb() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_keyMaxZipSizeMb) ?? 200;
+  }
+
+  Future<void> setMaxZipSizeMb(int mb) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keyMaxZipSizeMb, mb < 0 ? 0 : mb);
   }
 }

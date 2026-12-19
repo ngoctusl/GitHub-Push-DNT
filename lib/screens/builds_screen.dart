@@ -25,9 +25,6 @@ class BuildsScreen extends StatefulWidget {
 
 class _BuildsScreenState extends State<BuildsScreen> {
   String _filter = 'all'; // all, running, success, failure
-  bool _downloadingApk = false;
-  double _apkProgress = 0;
-  String? _downloadingRepoName;
 
   Future<void> _copyErrorForAi(WorkflowRunInfo run) async {
     try {
@@ -152,48 +149,6 @@ class _BuildsScreenState extends State<BuildsScreen> {
     );
   }
 
-  Future<void> _downloadAndInstallReleaseApk(String repoFullName, ReleaseInfo release) async {
-    final apk = release.apkAsset;
-    if (apk == null || _downloadingApk) return;
-
-    setState(() {
-      _downloadingApk = true;
-      _apkProgress = 0;
-      _downloadingRepoName = repoFullName;
-    });
-
-    try {
-      final localPath = await widget.api.downloadFileToCache(
-        url: apk.downloadUrl,
-        fileName: apk.name,
-        onProgress: (received, total) {
-          if (mounted && total > 0) {
-            setState(() => _apkProgress = received / total);
-          }
-        },
-      );
-      if (!mounted) return;
-      setState(() => _downloadingApk = false);
-      final ok = await widget.nativeBridge.installApk(localPath);
-      if (!ok && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Hãy bật quyền "Cài đặt ứng dụng không rõ nguồn gốc" rồi bấm lại.'),
-          ),
-        );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _downloadingApk = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Lỗi tải APK: $e'),
-          backgroundColor: const Color(0xFFB91C1C),
-        ),
-      );
-    }
-  }
-
   Future<void> _rerunFailed(WorkflowRunInfo run) async {
     final parts = run.repoFullName.split('/');
     if (parts.length != 2) return;
@@ -243,7 +198,6 @@ class _BuildsScreenState extends State<BuildsScreen> {
           child: ListView(
             padding: const EdgeInsets.all(14),
             children: [
-              // Monitor status header
               Card(
                 elevation: 0,
                 shape: RoundedRectangleBorder(
@@ -297,7 +251,6 @@ class _BuildsScreenState extends State<BuildsScreen> {
               ),
               const SizedBox(height: 10),
 
-              // Filter chips
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -377,7 +330,6 @@ class _BuildsScreenState extends State<BuildsScreen> {
 
     final latestRelease = widget.monitor.latestReleaseFor(run.repoFullName);
     final loadingLog = widget.monitor.isLoadingReport(run.id);
-    final isDownloadingThis = _downloadingApk && _downloadingRepoName == run.repoFullName;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -427,28 +379,24 @@ class _BuildsScreenState extends State<BuildsScreen> {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
-
-            // Success: offer direct APK install if latest release has an APK
-            if (run.isSuccess && latestRelease != null && latestRelease.apkAsset != null) ...[
-              const SizedBox(height: 10),
-              if (isDownloadingThis) ...[
-                LinearProgressIndicator(value: _apkProgress > 0 ? _apkProgress : null),
-                const SizedBox(height: 6),
-                Text(
-                  'Đang tải ${latestRelease.apkAsset!.name} (${(_apkProgress * 100).toStringAsFixed(0)}%)...',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ] else
-                FilledButton.tonalIcon(
-                  onPressed: _downloadingApk
-                      ? null
-                      : () => _downloadAndInstallReleaseApk(run.repoFullName, latestRelease),
-                  icon: const Icon(Icons.download_for_offline_outlined),
-                  label: Text('Tải & Cài APK (${latestRelease.tagName})'),
-                ),
+            if (run.isSuccess && latestRelease != null && latestRelease.tagName.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  const Icon(Icons.new_releases_outlined, size: 16, color: Color(0xFF15803D)),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Bản Release mới nhất: ${latestRelease.tagName}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF15803D),
+                    ),
+                  ),
+                ],
+              ),
             ],
 
-            // Failure: 1-tap Copy Error for AI + View Details + Rerun
             if (run.isFailure) ...[
               const SizedBox(height: 12),
               SizedBox(

@@ -1,10 +1,10 @@
 class AppVersion {
-  static const String version = '1.0.6';
-  static const int buildNumber = 7;
+  static const String version = '1.0.8';
+  static const int buildNumber = 9;
   static const String displayName = 'GitHub Push - DNT';
   static const String defaultUpdateRepo = 'ngoctusl/GitHub-Push-DNT';
 
-  /// Compares two semantic version strings (e.g. "1.0.4" > "1.0.3").
+  /// Compares two semantic version strings (e.g. "1.0.7" > "1.0.6").
   static bool isNewer(String remoteTag, String currentVersion) {
     final cleanRemote = remoteTag.trim().replaceFirst(RegExp(r'^[vV]'), '').split('+').first;
     final cleanCurrent = currentVersion.trim().replaceFirst(RegExp(r'^[vV]'), '').split('+').first;

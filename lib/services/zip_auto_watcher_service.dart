@@ -67,6 +67,7 @@ class ZipCleanupResult {
 }
 
 class ZipAutoWatcherService extends ChangeNotifier {
+
   final GitHubApiService api;
   final StorageService storage;
   final NativeBridgeService nativeBridge;
@@ -77,6 +78,9 @@ class ZipAutoWatcherService extends ChangeNotifier {
   String watchFolder = '/storage/emulated/0/Download';
   bool deleteZipAfterPush = false;
   bool keepLatestZipOnly = true;
+  bool strictRuleOnly = false;
+  int maxZipSizeMb = 200; // 0 = unlimited
+  Map<String, String> repoRules = <String, String>{}; // keyword -> repoFullName
   bool hasPermission = false;
   bool isScanning = false;
   String? lastScanStatus;
@@ -95,6 +99,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   });
 
   List<PendingZipUpdate> get pendingUpdates => List.unmodifiable(_pendingUpdates);
+  int? get maxWatchedZipBytes => maxZipSizeMb <= 0 ? null : maxZipSizeMb * 1024 * 1024;
 
   void updateRepos(List<GitHubRepo> repos) {
     _repos = List<GitHubRepo>.from(repos);
@@ -105,6 +110,9 @@ class ZipAutoWatcherService extends ChangeNotifier {
     mode = await storage.getAutoPushMode();
     deleteZipAfterPush = await storage.getDeleteZipAfterPush();
     keepLatestZipOnly = await storage.getKeepLatestZipOnly();
+    strictRuleOnly = await storage.getStrictRuleOnly();
+    maxZipSizeMb = await storage.getMaxZipSizeMb();
+    repoRules = await storage.getZipRepoRules();
     final savedFolder = await storage.getWatchFolder();
     watchFolder = (savedFolder != null && savedFolder.isNotEmpty)
         ? savedFolder
@@ -182,6 +190,34 @@ class ZipAutoWatcherService extends ChangeNotifier {
   Future<void> setKeepLatestZipOnly(bool value) async {
     keepLatestZipOnly = value;
     await storage.setKeepLatestZipOnly(value);
+    notifyListeners();
+  }
+
+  Future<void> setStrictRuleOnly(bool value) async {
+    strictRuleOnly = value;
+    await storage.setStrictRuleOnly(value);
+    notifyListeners();
+  }
+
+  Future<void> setMaxZipSizeMb(int mb) async {
+    maxZipSizeMb = mb < 0 ? 0 : mb;
+    await storage.setMaxZipSizeMb(maxZipSizeMb);
+    notifyListeners();
+  }
+
+  Future<void> addRepoRule(String keyword, String repoFullName) async {
+    final cleaned = keyword.trim();
+    if (cleaned.isEmpty || repoFullName.trim().isEmpty) return;
+    repoRules = {...repoRules, cleaned: repoFullName.trim()};
+    await storage.saveZipRepoRules(repoRules);
+    notifyListeners();
+  }
+
+  Future<void> removeRepoRule(String keyword) async {
+    final copy = Map<String, String>.from(repoRules);
+    copy.remove(keyword);
+    repoRules = copy;
+    await storage.saveZipRepoRules(repoRules);
     notifyListeners();
   }
 
@@ -319,8 +355,35 @@ class ZipAutoWatcherService extends ChangeNotifier {
     return null;
   }
 
-  /// Deep 4-tier project identity matcher reading unpacked code, pubspec/manifest,
-  /// top-level folder, and project type (Flutter mobile vs Chrome extension) to prevent mismatches.
+  /// Checks user-configured per-project ZIP filename rules BEFORE reading ZIP bytes.
+  _RepoMatchOutcome? _matchCustomRuleByFilename(String zipName) {
+    if (repoRules.isEmpty) return null;
+    final zipNorm = _stripDiacritics(p.basenameWithoutExtension(zipName));
+    final zipSlug = normalizeSlug(p.basenameWithoutExtension(zipName));
+
+    for (final entry in repoRules.entries) {
+      final kw = entry.key.trim();
+      final kwNorm = _stripDiacritics(kw);
+      final kwSlug = normalizeSlug(kw);
+      if (kwNorm.isEmpty) continue;
+
+      final matched = zipNorm.contains(kwNorm) ||
+          (kwSlug.isNotEmpty && zipSlug.contains(kwSlug));
+      if (matched) {
+        for (final repo in _repos) {
+          if (repo.fullName.toLowerCase() == entry.value.toLowerCase()) {
+            return _RepoMatchOutcome(
+              repo: repo,
+              reason: 'Khớp quy tắc tên ZIP "$kw" -> ${repo.name}',
+              highConfidence: true,
+            );
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   _RepoMatchOutcome _matchRepoDeep({
     required String zipName,
     required String? topFolderName,
@@ -330,7 +393,11 @@ class ZipAutoWatcherService extends ChangeNotifier {
       return const _RepoMatchOutcome(repo: null, reason: 'Chưa có danh sách Repo', highConfidence: false);
     }
 
-    // Tier 1 (100% Exact): Scan key unpacked source/config files for explicit "owner/repo" reference
+    // Tier 0 (User Custom Rule): Exact user-defined ZIP filename rule
+    final customMatch = _matchCustomRuleByFilename(zipName);
+    if (customMatch != null) return customMatch;
+
+    // Tier 1 (100% Exact): Explicit "owner/repo" string in unpacked code
     final inspectPaths = files.keys.where((k) {
       final low = k.toLowerCase();
       return low == 'pubspec.yaml' ||
@@ -411,7 +478,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
       }
     }
 
-    // Tier 4: Weighted token + platform-type guard (prevents Mobile vs Chrome Extension cross-mismatch)
+    // Tier 4: Weighted token + platform-type guard
     final isFlutterMobile = files.containsKey('pubspec.yaml');
     final isChromeExt = files.containsKey('manifest.json') && !isFlutterMobile;
 
@@ -435,7 +502,6 @@ class ZipAutoWatcherService extends ChangeNotifier {
       final shared = zipTokens.intersection(repoTokens);
       score += shared.length * 25;
 
-      // Substring bonus for long slugs
       if (internalSlug.length >= 6 &&
           (repoSlug.contains(internalSlug) || internalSlug.contains(repoSlug))) {
         score += 35;
@@ -444,7 +510,6 @@ class ZipAutoWatcherService extends ChangeNotifier {
         score += 30;
       }
 
-      // Platform guard: strongly penalize conflicting platform types
       final repoLooksMobile = repoLow.contains('mobile') || repoLow.contains('android');
       final repoLooksExt = repoLow.contains('ext') || repoLow.contains('chrome');
       if (isFlutterMobile && repoLooksExt && !repoLooksMobile) {
@@ -481,8 +546,6 @@ class ZipAutoWatcherService extends ChangeNotifier {
     );
   }
 
-  /// Keeps only the single newest ZIP version per project in [watchFolder]
-  /// and deletes all older ZIP versions.
   Future<ZipCleanupResult> cleanupOldZips({String? onlyProjectSlug}) async {
     final deleted = <String>[];
     hasPermission = await nativeBridge.hasStoragePermission();
@@ -630,10 +693,24 @@ class ZipAutoWatcherService extends ChangeNotifier {
       int foundCount = 0;
       for (final file in zipFiles.take(15)) {
         final stat = file.statSync();
-        if (stat.size <= 0 || stat.size > 40 * 1024 * 1024) continue;
+        final maxBytes = maxWatchedZipBytes;
+        if (stat.size <= 0 || (maxBytes != null && stat.size > maxBytes)) continue;
         final sig = _makeSignature(file.path, stat.size, stat.modified.millisecondsSinceEpoch);
         if (!manual && _processed.contains(sig)) continue;
         if (_pendingUpdates.any((u) => u.signature == sig)) continue;
+
+        final zipName = p.basename(file.path);
+        // Zero-RAM fast filter when strictRuleOnly is enabled
+        if (strictRuleOnly && repoRules.isNotEmpty) {
+          final ruleMatch = _matchCustomRuleByFilename(zipName);
+          if (ruleMatch == null) {
+            if (!manual) {
+              _processed.add(sig);
+              await storage.addProcessedZipSignature(sig);
+            }
+            continue;
+          }
+        }
 
         if (!manual) {
           final prevSize = _lastObservedSizes[file.path];
@@ -651,7 +728,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
       if (manual) {
         lastScanStatus = foundCount > 0
             ? 'Phát hiện $foundCount gói ZIP cập nhật mới.'
-            : 'Không có file ZIP dự án mới nào trong thư mục.';
+            : 'Không có file ZIP dự án mới nào khớp quy tắc trong thư mục.';
       }
     } catch (e) {
       if (manual) lastScanStatus = 'Lỗi quét thư mục: $e';
@@ -706,7 +783,11 @@ class ZipAutoWatcherService extends ChangeNotifier {
         if (target.isNotEmpty) mapped[target] = e.value;
       }
 
-      final looksLikeProject = mapped.containsKey('pubspec.yaml') ||
+      final zipName = p.basename(file.path);
+      final customRuleMatch = _matchCustomRuleByFilename(zipName);
+
+      final looksLikeProject = customRuleMatch != null ||
+          mapped.containsKey('pubspec.yaml') ||
           mapped.containsKey('manifest.json') ||
           mapped.containsKey('package.json') ||
           mapped.containsKey('README.md') ||
@@ -717,13 +798,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
         return false;
       }
 
-      final zipName = p.basename(file.path);
       final detectedVersion = _extractVersionFromFiles(mapped, zipName);
-      final outcome = _matchRepoDeep(
-        zipName: zipName,
-        topFolderName: commonRoot,
-        files: mapped,
-      );
+      final outcome = customRuleMatch ??
+          _matchRepoDeep(
+            zipName: zipName,
+            topFolderName: commonRoot,
+            files: mapped,
+          );
       final matchedRepo = outcome.repo;
 
       if (matchedRepo != null) {
@@ -737,7 +818,6 @@ class ZipAutoWatcherService extends ChangeNotifier {
           if (e.type == 'blob') remoteShas[e.path] = e.sha;
         }
 
-        // Extra safety check: verify remote pubspec.yaml name matches local pubspec.yaml name!
         String? remoteVersion;
         bool pubspecNameConflict = false;
         if (remoteShas.containsKey('pubspec.yaml') && mapped.containsKey('pubspec.yaml')) {
@@ -752,12 +832,14 @@ class ZipAutoWatcherService extends ChangeNotifier {
                 .firstMatch(remotePub);
             remoteVersion = mVer?.group(1);
 
-            final mRemName = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true)
-                .firstMatch(remotePub);
-            final localInternal = _extractInternalProjectName(mapped);
-            if (mRemName != null && localInternal != null) {
-              if (normalizeSlug(mRemName.group(1)!) != normalizeSlug(localInternal)) {
-                pubspecNameConflict = true;
+            if (customRuleMatch == null) {
+              final mRemName = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true)
+                  .firstMatch(remotePub);
+              final localInternal = _extractInternalProjectName(mapped);
+              if (mRemName != null && localInternal != null) {
+                if (normalizeSlug(mRemName.group(1)!) != normalizeSlug(localInternal)) {
+                  pubspecNameConflict = true;
+                }
               }
             }
           } catch (_) {}
@@ -816,7 +898,6 @@ class ZipAutoWatcherService extends ChangeNotifier {
           changedCount: changedCount,
         );
 
-        // Only auto-push when confidence is 100% safe and no pubspec conflict!
         if (mode == 'auto' && !manual && safeForAuto) {
           await pushPendingUpdate(pending, isAutoMode: true);
         } else {

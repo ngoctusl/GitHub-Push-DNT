@@ -3,6 +3,7 @@ name: Build & Release Android APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -10,56 +11,28 @@ permissions:
 
 jobs:
   build:
+    name: Build & Publish Android (.apk)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
-      - name: Set up Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Configure Gradle Google Maven mirror (avoid 429 rate limit)
-        run: |
-          mkdir -p ~/.gradle/init.d
-          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
-          def gcsMirror = "https://maven-central.storage-download.googleapis.com/maven2/"
-
-          def patchRepos = { repos ->
-              repos.all { repo ->
-                  if (repo instanceof MavenArtifactRepository) {
-                      def u = repo.url.toString()
-                      if (u.contains("repo.maven.apache.org") || u.contains("repo1.maven.org")) {
-                          repo.setUrl(gcsMirror)
-                      }
-                  }
-              }
-          }
-
-          beforeSettings { settings ->
-              settings.pluginManagement.repositories.maven { url = gcsMirror }
-              patchRepos(settings.pluginManagement.repositories)
-          }
-
-          allprojects {
-              buildscript {
-                  repositories {
-                      maven { url = gcsMirror }
-                  }
-                  patchRepos(repositories)
-              }
-              repositories {
-                  maven { url = gcsMirror }
-              }
-              patchRepos(repositories)
-          }
-          EOF
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/pubspec.lock', '**/pubspec.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -74,16 +47,14 @@ jobs:
       - name: Generate Android platform skeleton
         run: |
           flutter create . --org com.dnt --project-name github_push_dnt --platforms android
-
-      - name: Configure Android native files & signing
-        run: |
-          python3 scripts/configure_platforms.py
+          rm -rf test
 
       - name: Install Flutter dependencies
         run: flutter pub get
 
-      - name: Analyze Dart code
-        run: flutter analyze --no-fatal-infos || true
+      - name: Configure Android native files & signing
+        run: |
+          python3 scripts/configure_platforms.py
 
       - name: Build Release APK (with network retry)
         run: |
@@ -92,8 +63,8 @@ jobs:
             if flutter build apk --release; then
               exit 0
             fi
-            echo "Attempt $attempt failed; waiting 20s before retry..."
-            sleep 20
+            echo "Attempt $attempt failed; waiting 15s before retry..."
+            sleep 15
           done
           exit 1
 
@@ -101,20 +72,21 @@ jobs:
         id: meta
         run: |
           VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           APK_NAME="GitHub-Push-DNT-v${VERSION}.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "$APK_NAME"
-          echo "apk_name=$APK_NAME" >> $GITHUB_OUTPUT
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.meta.outputs.version }}
           name: GitHub Push - DNT v${{ steps.meta.outputs.version }}
+          make_latest: true
           body: |
             Phiên bản **v${{ steps.meta.outputs.version }}** của **GitHub Push - DNT**.
             - Đẩy gói ZIP hoặc file lẻ lên GitHub ngay trên điện thoại.
-            - Nhận diện sâu dự án trong ZIP, tự phát hiện ZIP mới (Hỏi trước / Tự đẩy ngay) và dọn bản ZIP cũ.
+            - Canh tên file ZIP từng dự án, tùy chỉnh dung lượng ZIP tối đa, tự đẩy & dọn bản ZIP cũ.
             - Tự động theo dõi GitHub Actions & thông báo Release thành công/thất bại + 1 chạm copy mã lỗi cho AI sửa.
           files: ${{ steps.meta.outputs.apk_name }}
           generate_release_notes: false

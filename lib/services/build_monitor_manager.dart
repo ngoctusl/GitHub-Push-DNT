@@ -95,8 +95,6 @@ class BuildMonitorManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Called right after pushing a commit so we immediately start watching and
-  /// keep the Android foreground monitor service alive until build completes.
   Future<void> trackFreshPush(String fullName) async {
     await nativeBridge.requestNotificationPermission();
     await watchRepo(fullName, triggerImmediate: false);
@@ -107,7 +105,6 @@ class BuildMonitorManager extends ChangeNotifier {
     _serviceRunning = true;
     notifyListeners();
 
-    // Give GitHub Actions a brief moment to queue the workflow run
     Future.delayed(const Duration(seconds: 4), () {
       refreshRepo(fullName, silentFirstLoad: false);
     });
@@ -188,16 +185,13 @@ class BuildMonitorManager extends ChangeNotifier {
           }
         }
 
-        // Keep latest release fresh if we haven't fetched it yet
         if (!_latestReleaseByRepo.containsKey(fullName)) {
           final rel = await api.getLatestRelease(owner, repo);
           _latestReleaseByRepo[fullName] = rel;
         }
       }
       notifyListeners();
-    } catch (_) {
-      // Network hiccup during background poll; retry on next tick
-    }
+    } catch (_) {}
   }
 
   Future<FailedRunReport> fetchFailedRunReport(WorkflowRunInfo run, {bool forceRefresh = false}) async {
