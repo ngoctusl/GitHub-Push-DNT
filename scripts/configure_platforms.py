@@ -103,8 +103,56 @@ IC_STAT_UPLOAD_XML = """<?xml version="1.0" encoding="utf-8"?>
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M9,16h6v-6h4l-7,-7 -7,7h4v6zM5,18h14v2H5v-2z" />
+        android:pathData="M19.35,10.04C18.67,6.59 15.64,4 12,4 9.11,4 6.6,5.64 5.35,8.04 2.34,8.36 0,10.91 0,14c0,3.31 2.69,6 6,6h13c2.76,0 5,-2.24 5,-5 0,-2.64 -2.05,-4.78 -4.65,-4.96zM14,13v4h-4v-4H7l5,-5 5,5h-3z" />
 </vector>
+"""
+
+NOTIF_BUILD_STATUS_XML = """<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="10dp">
+
+    <ImageView
+        android:id="@+id/notif_status_icon"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:layout_marginEnd="12dp"
+        android:contentDescription="Trạng thái build"
+        android:scaleType="fitCenter" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/notif_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textAppearance="@style/TextAppearance.Compat.Notification.Title"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/notif_body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textAppearance="@style/TextAppearance.Compat.Notification.Info"
+            android:textSize="13sp" />
+    </LinearLayout>
+</LinearLayout>
 """
 
 IC_STAT_DONE_XML = """<?xml version="1.0" encoding="utf-8"?>
@@ -147,7 +195,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.os.Build
+import android.widget.RemoteViews
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 
@@ -207,51 +257,74 @@ class BuildMonitorService : Service() {
                 color = statusColor(status)
                 style = Paint.Style.FILL
             }
-            canvas.drawCircle(size / 2f, size / 2f, size * 0.46f, bgPaint)
-
             val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 style = Paint.Style.STROKE
-                strokeWidth = 11f
+                strokeWidth = 10.5f
                 strokeCap = Paint.Cap.ROUND
                 strokeJoin = Paint.Join.ROUND
             }
 
             when (status) {
                 "building" -> {
-                    // Blue circular badge with crisp white Upload arrow + tray
+                    // Vibrant blue Cloud silhouette (no circular frame) with crisp white upward Upload arrow
+                    canvas.drawCircle(64f, 54f, 30f, bgPaint)
+                    canvas.drawCircle(36f, 70f, 24f, bgPaint)
+                    canvas.drawCircle(92f, 72f, 22f, bgPaint)
+                    canvas.drawRoundRect(RectF(26f, 66f, 102f, 96f), 16f, 16f, bgPaint)
+
                     val arrow = Path().apply {
-                        moveTo(64f, 82f)
-                        lineTo(64f, 36f)
-                        moveTo(44f, 54f)
-                        lineTo(64f, 34f)
-                        lineTo(84f, 54f)
-                        moveTo(40f, 94f)
-                        lineTo(88f, 94f)
+                        moveTo(64f, 84f)
+                        lineTo(64f, 48f)
+                        moveTo(48f, 63f)
+                        lineTo(64f, 46f)
+                        lineTo(80f, 63f)
                     }
                     canvas.drawPath(arrow, strokePaint)
                 }
                 "error" -> {
-                    // Red circular badge with crisp white Error X
-                    val cross = Path().apply {
-                        moveTo(42f, 42f)
-                        lineTo(86f, 86f)
-                        moveTo(86f, 42f)
-                        lineTo(42f, 86f)
+                    // Clean borderless bold red X (no circular background)
+                    val redPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = 0xFFEF4444.toInt()
+                        style = Paint.Style.STROKE
+                        strokeWidth = 17f
+                        strokeCap = Paint.Cap.ROUND
+                        strokeJoin = Paint.Join.ROUND
                     }
-                    canvas.drawPath(cross, strokePaint)
+                    val cross = Path().apply {
+                        moveTo(30f, 30f)
+                        lineTo(98f, 98f)
+                        moveTo(98f, 30f)
+                        lineTo(30f, 98f)
+                    }
+                    canvas.drawPath(cross, redPaint)
                 }
                 else -> {
-                    // Green circular badge with crisp white Checkmark (chữ V)
-                    val check = Path().apply {
-                        moveTo(36f, 66f)
-                        lineTo(56f, 86f)
-                        lineTo(94f, 44f)
+                    // Clean borderless bold green Checkmark V (no circular background)
+                    val greenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = 0xFF22C55E.toInt()
+                        style = Paint.Style.STROKE
+                        strokeWidth = 17f
+                        strokeCap = Paint.Cap.ROUND
+                        strokeJoin = Paint.Join.ROUND
                     }
-                    canvas.drawPath(check, strokePaint)
+                    val check = Path().apply {
+                        moveTo(22f, 68f)
+                        lineTo(52f, 98f)
+                        lineTo(106f, 34f)
+                    }
+                    canvas.drawPath(check, greenPaint)
                 }
             }
             return bmp
+        }
+
+        fun buildCustomRemoteViews(context: Context, title: String, body: String, status: String): RemoteViews {
+            return RemoteViews(context.packageName, R.layout.notif_build_status).apply {
+                setImageViewBitmap(R.id.notif_status_icon, createStatusBadgeBitmap(status))
+                setTextViewText(R.id.notif_title, title)
+                setTextViewText(R.id.notif_body, body)
+            }
         }
     }
 
@@ -276,12 +349,14 @@ class BuildMonitorService : Service() {
         }
         val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, pendingFlags)
 
+        val customViews = buildCustomRemoteViews(this, title, body, "building")
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_MONITOR)
             .setContentTitle(title)
             .setContentText(body)
             .setSmallIcon(statusSmallIcon("building"))
-            .setLargeIcon(createStatusBadgeBitmap("building"))
             .setColor(statusColor("building"))
+            .setCustomContentView(customViews)
+            .setCustomBigContentView(customViews)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(pendingIntent)
@@ -655,13 +730,14 @@ class MainActivity : FlutterActivity() {
         }
         val pendingIntent = PendingIntent.getActivity(this, id, openIntent, pendingFlags)
 
+        val customViews = BuildMonitorService.buildCustomRemoteViews(this, title, body, status)
         val builder = NotificationCompat.Builder(this, BuildMonitorService.CHANNEL_ALERT)
             .setSmallIcon(BuildMonitorService.statusSmallIcon(status))
-            .setLargeIcon(BuildMonitorService.createStatusBadgeBitmap(status))
             .setColor(BuildMonitorService.statusColor(status))
             .setContentTitle(title)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setCustomContentView(customViews)
+            .setCustomBigContentView(customViews)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
@@ -920,6 +996,7 @@ def main():
     write_text(os.path.join(RES_DIR, "drawable", "ic_stat_upload.xml"), IC_STAT_UPLOAD_XML)
     write_text(os.path.join(RES_DIR, "drawable", "ic_stat_done.xml"), IC_STAT_DONE_XML)
     write_text(os.path.join(RES_DIR, "drawable", "ic_stat_error.xml"), IC_STAT_ERROR_XML)
+    write_text(os.path.join(RES_DIR, "layout", "notif_build_status.xml"), NOTIF_BUILD_STATUS_XML)
     clean_old_kotlin_activities()
     write_text(os.path.join(KOTLIN_PKG_DIR, "BuildMonitorService.kt"), BUILD_MONITOR_SERVICE_KT)
     write_text(os.path.join(KOTLIN_PKG_DIR, "MainActivity.kt"), MAIN_ACTIVITY_KT)
