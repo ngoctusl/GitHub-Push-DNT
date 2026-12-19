@@ -51,6 +51,67 @@ class _BuildsScreenState extends State<BuildsScreen> {
     }
   }
 
+  Future<void> _editDisplayName(String repoFullName) async {
+    final originalName = repoFullName.split('/').last;
+    final currentCustom = widget.monitor.hasCustomDisplayName(repoFullName)
+        ? widget.monitor.displayNameFor(repoFullName)
+        : originalName;
+    final ctrl = TextEditingController(text: currentCustom);
+
+    final result = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Đổi tên hiển thị dự án'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Tên này sẽ hiện trên thông báo và danh sách dự án.\nTên gốc GitHub: $originalName',
+              style: TextStyle(fontSize: 12.5, color: Theme.of(ctx).colorScheme.outline),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                labelText: 'Tên hiển thị',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, ''),
+            child: const Text('Mặc định'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+
+    if (result == null) return;
+    await widget.monitor.setRepoDisplayName(repoFullName, result);
+    if (!mounted) return;
+    final shown = widget.monitor.displayNameFor(repoFullName);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Đã đổi tên hiển thị thành "$shown"'),
+        backgroundColor: const Color(0xFF15803D),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
   Future<void> _copyDirectDownloadLink(ReleaseAssetInfo asset) async {
     await Clipboard.setData(ClipboardData(text: asset.downloadUrl));
     if (!mounted) return;
@@ -528,7 +589,9 @@ class _BuildsScreenState extends State<BuildsScreen> {
       statusLabel = 'Bị lỗi';
     }
 
-    final repoName = item.repoFullName.split('/').last;
+    final originalRepoName = item.repoFullName.split('/').last;
+    final repoName = widget.monitor.displayNameFor(item.repoFullName);
+    final isRenamed = widget.monitor.hasCustomDisplayName(item.repoFullName);
     final rel = item.latestRelease;
     final downloadAsset = rel?.primaryDownloadAsset;
 
@@ -654,6 +717,27 @@ class _BuildsScreenState extends State<BuildsScreen> {
             ),
             children: [
               const Divider(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      isRenamed ? 'Tên gốc GitHub: $originalRepoName' : 'Đặt tên dễ nhớ cho thông báo',
+                      style: TextStyle(fontSize: 11.5, color: Theme.of(context).colorScheme.outline),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _editDisplayName(item.repoFullName),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    ),
+                    icon: const Icon(Icons.edit_outlined, size: 15),
+                    label: const Text('Đổi tên', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
 
               // 1. Always show latest successful Release + 1-tap Copy direct download link
               if (rel != null && downloadAsset != null) ...[

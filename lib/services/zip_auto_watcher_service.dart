@@ -1038,7 +1038,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
           final verStr = detectedVersion != null ? ' (v$detectedVersion)' : '';
           await nativeBridge.showAlertNotification(
             id: sig.hashCode.abs() % 100000,
-            title: 'Phát hiện bản mới: ${matchedRepo.name}$verStr',
+            title: 'Phát hiện bản mới: ${monitor.displayNameFor(matchedRepo.fullName)}$verStr',
             body: '$reasonText • $changedCount tệp thay đổi.',
             isError: false,
           );
@@ -1121,7 +1121,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
       }
       await nativeBridge.showAlertNotification(
         id: (targetRepo.fullName.hashCode.abs() % 80000) + 1000,
-        title: targetRepo.name,
+        title: monitor.displayNameFor(targetRepo.fullName),
         body: pushNoticeBody,
         status: 'building',
         isError: false,

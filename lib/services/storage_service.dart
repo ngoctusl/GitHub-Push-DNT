@@ -27,6 +27,7 @@ class StorageService {
   static const String _keyMaxZipSizeMb = 'zip_max_size_mb'; // 0 = unlimited
   static const String _keyZipScanSeconds = 'zip_scan_seconds';
   static const String _keyNetworkPolicy = 'dnt_network_policy'; // 'any', 'wifi', 'cellular'
+  static const String _keyRepoDisplayNames = 'dnt_repo_display_names_json';
 
   Future<String?> getToken() async {
     final prefs = await _prefs();
@@ -247,5 +248,23 @@ class StorageService {
     final prefs = await _prefs();
     final safe = (policy == 'wifi' || policy == 'cellular') ? policy : 'any';
     await prefs.setString(_keyNetworkPolicy, safe);
+  }
+
+  Future<Map<String, String>> getRepoDisplayNames() async {
+    final prefs = await _prefs();
+    final raw = prefs.getString(_keyRepoDisplayNames);
+    if (raw == null || raw.isEmpty) return <String, String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
+      }
+    } catch (_) {}
+    return <String, String>{};
+  }
+
+  Future<void> saveRepoDisplayNames(Map<String, String> names) async {
+    final prefs = await _prefs();
+    await prefs.setString(_keyRepoDisplayNames, jsonEncode(names));
   }
 }

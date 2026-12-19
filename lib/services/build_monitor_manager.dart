@@ -38,6 +38,7 @@ class BuildMonitorManager extends ChangeNotifier {
   final Map<String, List<WorkflowRunInfo>> _runsByRepo = <String, List<WorkflowRunInfo>>{};
   final Map<String, ReleaseInfo?> _latestReleaseByRepo = <String, ReleaseInfo?>{};
   final Map<String, List<ReleaseInfo>> _releasesByRepo = <String, List<ReleaseInfo>>{};
+  Map<String, String> _displayNames = <String, String>{};
   final Map<String, int> _lastPushedFilesByRepo = <String, int>{};
   final Map<int, FailedRunReport> _failedReports = <int, FailedRunReport>{};
   final Set<int> _loadingReportIds = <int>{};
@@ -75,6 +76,30 @@ class BuildMonitorManager extends ChangeNotifier {
   List<WorkflowRunInfo> runsForRepo(String repoFullName) =>
       List.unmodifiable(_runsByRepo[repoFullName] ?? const <WorkflowRunInfo>[]);
   ReleaseInfo? latestReleaseFor(String repoFullName) => _latestReleaseByRepo[repoFullName];
+
+  /// Returns user-defined custom display name for a repo, or its GitHub repo name if unset.
+  String displayNameFor(String repoFullName) {
+    final custom = _displayNames[repoFullName]?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    final parts = repoFullName.split('/');
+    return parts.isNotEmpty ? parts.last : repoFullName;
+  }
+
+  bool hasCustomDisplayName(String repoFullName) {
+    final custom = _displayNames[repoFullName]?.trim();
+    return custom != null && custom.isNotEmpty;
+  }
+
+  Future<void> setRepoDisplayName(String repoFullName, String newName) async {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) {
+      _displayNames.remove(repoFullName);
+    } else {
+      _displayNames[repoFullName] = trimmed;
+    }
+    await storage.saveRepoDisplayNames(_displayNames);
+    notifyListeners();
+  }
 
   /// Lazily fetches and caches recent GitHub Releases to resolve download links for older builds.
   Future<ReleaseAssetInfo?> findDownloadAssetForRun(WorkflowRunInfo run) async {
@@ -127,6 +152,7 @@ class BuildMonitorManager extends ChangeNotifier {
 
   Future<void> init() async {
     _notifiedKeys = await storage.getNotifiedRunKeys();
+    _displayNames = await storage.getRepoDisplayNames();
     _pollSeconds = await storage.getPollSeconds();
     if (_watchedRepos.isEmpty) {
       _watchedRepos = await storage.getWatchedRepos();
@@ -260,8 +286,8 @@ class BuildMonitorManager extends ChangeNotifier {
           final est = estimateBuildProgress(fullName, latest);
           nativeBridge.showAlertNotification(
             id: _repoNotifId(fullName),
-            title: repo,
-            body: '$transition${_filesSuffix(fullName)} • ${est.percent}% (${est.elapsedLabel})',
+            title: displayNameFor(fullName),
+            body: '${est.percent}% (${est.elapsedLabel}) • $transition',
             status: 'building',
             isError: false,
             openTab: 'projects',
@@ -340,7 +366,7 @@ class BuildMonitorManager extends ChangeNotifier {
     // Fire ONE clean build notification for this repo (will be replaced in-place by Done/Error using same ID!)
     await nativeBridge.showAlertNotification(
       id: _repoNotifId(fullName),
-      title: repoName,
+      title: displayNameFor(fullName),
       body: '$transition${_filesSuffix(fullName)} • 5% (Đang khởi tạo)',
       status: 'building',
       isError: false,
@@ -495,8 +521,8 @@ class BuildMonitorManager extends ChangeNotifier {
             final est = estimateBuildProgress(fullName, latest);
             await nativeBridge.showAlertNotification(
               id: _repoNotifId(fullName),
-              title: repo,
-              body: '$transition${_filesSuffix(fullName)} • ${est.percent}% (${est.elapsedLabel})',
+              title: displayNameFor(fullName),
+              body: '${est.percent}% (${est.elapsedLabel}) • $transition',
               status: 'building',
               isError: false,
               openTab: 'projects',
@@ -512,8 +538,8 @@ class BuildMonitorManager extends ChangeNotifier {
             final transition = _formatVersionTransition(prevVer, newVer);
             await nativeBridge.showAlertNotification(
               id: _repoNotifId(fullName),
-              title: repo,
-              body: '$transition • Hoàn thành',
+              title: displayNameFor(fullName),
+              body: 'Hoàn thành • $transition',
               status: 'success',
               isError: false,
               openTab: 'projects',
@@ -533,7 +559,7 @@ class BuildMonitorManager extends ChangeNotifier {
                 : '$transition • Build bị lỗi';
             await nativeBridge.showAlertNotification(
               id: _repoNotifId(fullName),
-              title: repo,
+              title: displayNameFor(fullName),
               body: bodyText,
               status: 'error',
               isError: true,
