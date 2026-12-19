@@ -84,25 +84,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _bootstrap() async {
-    await _nativeBridge.requestNotificationPermission();
+    // Only read fast local preferences before showing the main UI (< 50ms cold start)
     final savedToken = await _storage.getToken();
+    final pendingTab = await _nativeBridge.consumePendingOpenTab();
+
     if (savedToken != null && savedToken.isNotEmpty) {
       _token = savedToken;
       _api.updateToken(savedToken);
-      await _loadUserAndRepos();
-      await _monitor.init();
-      await _zipWatcher.init();
+      if (pendingTab == 'projects') {
+        _tabIndex = 1;
+      }
     } else {
       _tabIndex = 2;
-      await _zipWatcher.init();
     }
-    await _updater.init();
-    final pendingTab = await _nativeBridge.consumePendingOpenTab();
-    if (pendingTab == 'projects' && _api.hasToken) {
-      _tabIndex = 1;
-    }
+
     if (mounted) {
       setState(() => _initialized = true);
+    }
+
+    // Run permissions, GitHub sync, ZIP watcher, and updater asynchronously in background
+    _nativeBridge.requestNotificationPermission();
+    _zipWatcher.init();
+    _updater.init();
+    if (_api.hasToken) {
+      _monitor.init();
+      _loadUserAndRepos();
     }
   }
 
@@ -110,8 +116,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!_api.hasToken) return;
     setState(() => _loadingRepos = true);
     try {
-      final user = await _api.getCurrentUser();
-      final repos = await _api.listRepos();
+      final results = await Future.wait<dynamic>([
+        _api.getCurrentUser(),
+        _api.listRepos(),
+      ]);
+      final user = results[0] as GitHubUser;
+      final repos = results[1] as List<GitHubRepo>;
       final savedRepoName = await _storage.getSelectedRepo();
 
       GitHubRepo? picked;

@@ -190,8 +190,13 @@ class BuildMonitorManager extends ChangeNotifier {
     if (_isPolling || !api.hasToken || _watchedRepos.isEmpty) return;
     _isPolling = true;
     try {
-      for (final repo in List<String>.from(_watchedRepos)) {
-        await refreshRepo(repo, silentFirstLoad: silentFirstLoad);
+      final list = List<String>.from(_watchedRepos);
+      const batchSize = 4;
+      for (int i = 0; i < list.length; i += batchSize) {
+        final end = (i + batchSize > list.length) ? list.length : i + batchSize;
+        await Future.wait(
+          list.sublist(i, end).map((repo) => refreshRepo(repo, silentFirstLoad: silentFirstLoad)),
+        );
       }
       await _syncForegroundServiceState();
     } finally {
