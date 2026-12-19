@@ -1,7 +1,7 @@
 name: github_push_dnt
 description: GitHub Push - DNT — Đẩy code/ZIP lên GitHub, nhận diện sâu dự án trong ZIP, dọn bản cũ, theo dõi Release và copy mã lỗi cho AI sửa.
 publish_to: 'none'
-version: 1.0.5+6
+version: 1.0.6+7
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

@@ -22,6 +22,45 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Gradle Google Maven mirror (avoid 429 rate limit)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def gcsMirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+          def patchRepos = { repos ->
+              repos.all { repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def u = repo.url.toString()
+                      if (u.contains("repo.maven.apache.org") || u.contains("repo1.maven.org")) {
+                          repo.setUrl(gcsMirror)
+                      }
+                  }
+              }
+          }
+
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories.maven { url = gcsMirror }
+              patchRepos(settings.pluginManagement.repositories)
+          }
+
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url = gcsMirror }
+                  }
+                  patchRepos(repositories)
+              }
+              repositories {
+                  maven { url = gcsMirror }
+              }
+              patchRepos(repositories)
+          }
+          EOF
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -46,8 +85,17 @@ jobs:
       - name: Analyze Dart code
         run: flutter analyze --no-fatal-infos || true
 
-      - name: Build Release APK
-        run: flutter build apk --release
+      - name: Build Release APK (with network retry)
+        run: |
+          for attempt in 1 2 3; do
+            echo "=== Build attempt $attempt/3 ==="
+            if flutter build apk --release; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed; waiting 20s before retry..."
+            sleep 20
+          done
+          exit 1
 
       - name: Extract version & prepare release asset
         id: meta
@@ -66,8 +114,8 @@ jobs:
           body: |
             Phiên bản **v${{ steps.meta.outputs.version }}** của **GitHub Push - DNT**.
             - Đẩy gói ZIP hoặc file lẻ lên GitHub ngay trên điện thoại.
-            - Tự động theo dõi GitHub Actions & thông báo Release thành công/thất bại.
-            - Hỗ trợ trích xuất & copy nhanh mã lỗi chuẩn để dán cho AI sửa phiên bản.
+            - Nhận diện sâu dự án trong ZIP, tự phát hiện ZIP mới (Hỏi trước / Tự đẩy ngay) và dọn bản ZIP cũ.
+            - Tự động theo dõi GitHub Actions & thông báo Release thành công/thất bại + 1 chạm copy mã lỗi cho AI sửa.
           files: ${{ steps.meta.outputs.apk_name }}
           generate_release_notes: false
         env:
