@@ -42,6 +42,7 @@ class BuildMonitorManager extends ChangeNotifier {
   Map<String, String> _geminiUrls = <String, String>{};
   bool _autoFixWithGemini = false;
   final Map<String, int> _autoFixAttempts = <String, int>{};
+  final Set<int> _autoFixDispatchedRunIds = <int>{};
   final Map<String, int> _lastPushedFilesByRepo = <String, int>{};
   final Map<int, FailedRunReport> _failedReports = <int, FailedRunReport>{};
   final Set<int> _loadingReportIds = <int>{};
@@ -619,7 +620,11 @@ class BuildMonitorManager extends ChangeNotifier {
             );
             final chatUrl = geminiChatUrlFor(fullName);
             final tries = _autoFixAttempts[fullName] ?? 0;
-            if (_autoFixWithGemini && chatUrl != null && tries < 2) {
+            if (_autoFixWithGemini &&
+                chatUrl != null &&
+                tries < 2 &&
+                !_autoFixDispatchedRunIds.contains(latest.id)) {
+              _autoFixDispatchedRunIds.add(latest.id);
               _autoFixAttempts[fullName] = tries + 1;
               await nativeBridge.sendErrorToGeminiTab(
                 url: chatUrl,

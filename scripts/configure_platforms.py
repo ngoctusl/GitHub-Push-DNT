@@ -2174,8 +2174,12 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.media.MediaScannerConnection
+import android.util.Base64
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
+import java.io.File
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -2547,22 +2551,25 @@ class GeminiPlatformView(
             }
         }
 
+        webView.addJavascriptInterface(
+            GeminiBackgroundWorker.DntZipBlobBridge(context.applicationContext) {
+                mainHandler.post {
+                    Toast.makeText(context, "Đã tải tệp ZIP từ Gemini vào Download/", Toast.LENGTH_LONG).show()
+                }
+            },
+            "DntZipBlobBridge"
+        )
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             try {
-                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                val req = DownloadManager.Request(Uri.parse(url)).apply {
-                    setMimeType(mimeType)
-                    val cookies = CookieManager.getInstance().getCookie(url)
-                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
-                    addRequestHeader("User-Agent", userAgent ?: CHROME_MOBILE_UA)
-                    setTitle(fileName)
-                    setDescription("Đang tải từ Gemini về Download/...")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                }
-                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(req)
-                Toast.makeText(context, "Đang tải $fileName vào Download/...", Toast.LENGTH_LONG).show()
+                GeminiBackgroundWorker.handleBlobOrHttpDownload(
+                    context = context.applicationContext,
+                    webView = webView,
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimeType
+                )
+                Toast.makeText(context, "Đang tải tệp từ Gemini vào Download/...", Toast.LENGTH_LONG).show()
             } catch (_: Exception) {}
         }
 
@@ -2585,6 +2592,7 @@ class GeminiPlatformView(
     fun currentUrl(): String = webView.url ?: "https://gemini.google.com/app"
 
     fun sendErrorPrompt(url: String, prompt: String, autoDownloadZip: Boolean) {
+        if (!GeminiBackgroundWorker.shouldAllowPromptSend(url, prompt)) return
         mainHandler.post {
             try {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -2613,11 +2621,25 @@ class GeminiPlatformView(
             "const autoDl = " + watchFlag + ";",
             "function collectZipLinks(){",
             "  const out = [];",
-            "  document.querySelectorAll('a[href], button').forEach(function(el){",
+            "  const seen = new Set();",
+            "  function pushUnique(el){ if (el && !seen.has(el)) { seen.add(el); out.push(el); } }",
+            "  document.querySelectorAll('a[href], button, [role=\"button\"]').forEach(function(el){",
+            "    if (el.closest('rich-textarea, form, input-container')) return;",
             "    const h = (el.getAttribute('href') || '').toLowerCase();",
-            "    const t = (el.textContent || '').toLowerCase();",
+            "    const d = (el.getAttribute('download') || '').toLowerCase();",
+            "    const t = (el.textContent || '').trim();",
+            "    const tl = t.toLowerCase();",
             "    const a = (el.getAttribute('aria-label') || '').toLowerCase();",
-            "    if (h.indexOf('.zip') >= 0 || t.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0) out.push(el);",
+            "    const ti = (el.getAttribute('title') || '').toLowerCase();",
+            "    if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0 || ti.indexOf('.zip') >= 0) { pushUnique(el); return; }",
+            "    if (t.length > 0 && t.length <= 180 && (tl.indexOf('.zip') >= 0 || /(^|[\\s\\n])zip($|[\\s\\n])/i.test(t))) { pushUnique(el); return; }",
+            "    if (a.indexOf('download') >= 0 || a.indexOf('tải xuống') >= 0 || ti.indexOf('download') >= 0) {",
+            "      let p = el.parentElement;",
+            "      for (let k = 0; k < 3 && p; k++, p = p.parentElement) {",
+            "        const pt = (p.textContent || '').trim();",
+            "        if (pt.length > 0 && pt.length <= 220 && /(^|[\\s\\n.])zip($|[\\s\\n])/i.test(pt)) { pushUnique(el); return; }",
+            "      }",
+            "    }",
             "  });",
             "  return out;",
             "}",
@@ -2718,8 +2740,93 @@ object GeminiBackgroundWorker {
     var isRunning: Boolean = false
         private set
 
+    @Volatile
+    private var lastSentSignature: String = ""
+    @Volatile
+    private var lastSentAtMs: Long = 0L
+
     private var activeWebView: WebView? = null
     private var timeoutRunnable: Runnable? = null
+
+    @Synchronized
+    fun shouldAllowPromptSend(chatUrl: String, prompt: String): Boolean {
+        val sig = "${chatUrl.trim()}|${prompt.trim().hashCode()}"
+        val now = System.currentTimeMillis()
+        if (sig == lastSentSignature && (now - lastSentAtMs) < 45_000L) {
+            return false
+        }
+        lastSentSignature = sig
+        lastSentAtMs = now
+        return true
+    }
+
+    fun handleBlobOrHttpDownload(
+        context: Context,
+        webView: WebView,
+        url: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+        onBlobSaved: (() -> Unit)? = null
+    ) {
+        val rawName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val fileName = if ((mimeType ?: "").contains("zip", ignoreCase = true) && !rawName.lowercase().endsWith(".zip")) {
+            "$rawName.zip"
+        } else {
+            rawName
+        }
+        if (url.startsWith("blob:", ignoreCase = true)) {
+            val js = listOf(
+                "(function(){",
+                "fetch(" + JSONObject.quote(url) + ").then(function(r){ return r.blob(); }).then(function(b){",
+                "  var rd = new FileReader();",
+                "  rd.onloadend = function(){",
+                "    var res = rd.result || '';",
+                "    var idx = res.indexOf(',');",
+                "    var b64 = idx >= 0 ? res.substring(idx + 1) : res;",
+                "    if (window.DntZipBlobBridge && b64) window.DntZipBlobBridge.saveBase64File(" + JSONObject.quote(fileName) + ", b64);",
+                "  };",
+                "  rd.readAsDataURL(b);",
+                "}).catch(function(){});",
+                "})();"
+            ).joinToString("\n")
+            webView.evaluateJavascript(js, null)
+            return
+        }
+        val req = DownloadManager.Request(Uri.parse(url)).apply {
+            setMimeType(mimeType)
+            val cookies = CookieManager.getInstance().getCookie(url)
+            if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+            addRequestHeader("User-Agent", userAgent ?: CHROME_MOBILE_UA)
+            setTitle(fileName)
+            setDescription("Gemini vừa tạo bản sửa lỗi • Đang tải về Download/...")
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+        }
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        dm.enqueue(req)
+        onBlobSaved?.invoke()
+    }
+
+    class DntZipBlobBridge(
+        private val context: Context,
+        private val onSaved: (() -> Unit)? = null
+    ) {
+        @JavascriptInterface
+        fun saveBase64File(fileName: String, base64Data: String) {
+            try {
+                val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifEmpty { "gemini_fix_${System.currentTimeMillis()}.zip" }
+                val finalName = if (safeName.lowercase().endsWith(".zip")) safeName else "$safeName.zip"
+                val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dlDir.exists()) dlDir.mkdirs()
+                val outFile = File(dlDir, finalName)
+                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+                outFile.writeBytes(bytes)
+                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                onSaved?.invoke()
+            } catch (_: Exception) {}
+        }
+    }
 
     fun resetAttempts(context: Context, repoFullName: String) {
         try {
@@ -2805,7 +2912,7 @@ object GeminiBackgroundWorker {
         autoDownloadZip: Boolean,
         onFinished: (() -> Unit)? = null
     ) {
-        if (chatUrl.isBlank() || prompt.isBlank()) {
+        if (chatUrl.isBlank() || prompt.isBlank() || !shouldAllowPromptSend(chatUrl, prompt)) {
             isRunning = false
             onFinished?.invoke()
             return
@@ -2816,6 +2923,12 @@ object GeminiBackgroundWorker {
             var injected = false
             val wv = WebView(context.applicationContext)
             activeWebView = wv
+            wv.addJavascriptInterface(
+                DntZipBlobBridge(context.applicationContext) {
+                    mainHandler.postDelayed({ finishAndCleanup(onFinished) }, 1500L)
+                },
+                "DntZipBlobBridge"
+            )
 
             val settings = wv.settings
             settings.javaScriptEnabled = true
@@ -2850,25 +2963,20 @@ object GeminiBackgroundWorker {
 
             wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                 try {
-                    val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                    val req = DownloadManager.Request(Uri.parse(url)).apply {
-                        setMimeType(mimeType)
-                        val cookies = CookieManager.getInstance().getCookie(url)
-                        if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
-                        addRequestHeader("User-Agent", userAgent ?: CHROME_MOBILE_UA)
-                        setTitle(fileName)
-                        setDescription("Gemini vừa tạo bản sửa lỗi • Đang tải về Download/...")
-                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                    }
-                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                    dm.enqueue(req)
-                } catch (_: Exception) {}
-
-                // Finish cleanly 3s after enqueuing the ZIP download
-                mainHandler.postDelayed({
-                    finishAndCleanup(onFinished)
-                }, 3000L)
+                    handleBlobOrHttpDownload(
+                        context = context.applicationContext,
+                        webView = wv,
+                        url = url,
+                        userAgent = userAgent,
+                        contentDisposition = contentDisposition,
+                        mimeType = mimeType,
+                        onBlobSaved = {
+                            mainHandler.postDelayed({ finishAndCleanup(onFinished) }, 3000L)
+                        }
+                    )
+                } catch (_: Exception) {
+                    mainHandler.postDelayed({ finishAndCleanup(onFinished) }, 3000L)
+                }
             }
 
             val tr = Runnable {
@@ -2909,12 +3017,25 @@ object GeminiBackgroundWorker {
             "const autoDl = " + watchFlag + ";",
             "function collectZipLinks(){",
             "  const out = [];",
+            "  const seen = new Set();",
+            "  function pushUnique(el){ if (el && !seen.has(el)) { seen.add(el); out.push(el); } }",
             "  document.querySelectorAll('a[href], button, [role=\"button\"]').forEach(function(el){",
+            "    if (el.closest('rich-textarea, form, input-container')) return;",
             "    const h = (el.getAttribute('href') || '').toLowerCase();",
             "    const d = (el.getAttribute('download') || '').toLowerCase();",
-            "    const t = (el.textContent || '').toLowerCase();",
+            "    const t = (el.textContent || '').trim();",
+            "    const tl = t.toLowerCase();",
             "    const a = (el.getAttribute('aria-label') || '').toLowerCase();",
-            "    if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || t.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0) out.push(el);",
+            "    const ti = (el.getAttribute('title') || '').toLowerCase();",
+            "    if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0 || ti.indexOf('.zip') >= 0) { pushUnique(el); return; }",
+            "    if (t.length > 0 && t.length <= 180 && (tl.indexOf('.zip') >= 0 || /(^|[\\s\\n])zip($|[\\s\\n])/i.test(t))) { pushUnique(el); return; }",
+            "    if (a.indexOf('download') >= 0 || a.indexOf('tải xuống') >= 0 || ti.indexOf('download') >= 0) {",
+            "      let p = el.parentElement;",
+            "      for (let k = 0; k < 3 && p; k++, p = p.parentElement) {",
+            "        const pt = (p.textContent || '').trim();",
+            "        if (pt.length > 0 && pt.length <= 220 && /(^|[\\s\\n.])zip($|[\\s\\n])/i.test(pt)) { pushUnique(el); return; }",
+            "      }",
+            "    }",
             "  });",
             "  return out;",
             "}",
