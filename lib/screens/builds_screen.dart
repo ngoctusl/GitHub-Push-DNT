@@ -763,7 +763,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
           : baseLabel;
     } else if (run.isSuccess) {
       accent = const Color(0xFF22C55E);
-      statusIcon = Icons.check_circle_rounded;
+      statusIcon = Icons.verified_rounded;
       statusLabel = 'Hoàn thành';
     } else if (run.isCancelled) {
       accent = const Color(0xFFF59E0B);

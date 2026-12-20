@@ -826,6 +826,9 @@ class BuildMonitorService : Service() {
             try {
                 onNativeBackgroundTick?.invoke("heartbeat")
             } catch (_: Exception) {}
+            try {
+                GeminiBackgroundWorker.checkNextWatchTarget(applicationContext)
+            } catch (_: Exception) {}
             heartbeatHandler.postDelayed(this, 15_000L)
         }
     }
@@ -1440,6 +1443,23 @@ class MainActivity : FlutterActivity() {
                 }
                 "geminiClearDebugLogs" -> {
                     GeminiPlatformView.clearLogs()
+                    result.success(true)
+                }
+                "geminiSyncAutoDlTargets" -> {
+                    val raw = call.argument<List<Map<String, Any?>>>("targets") ?: emptyList()
+                    val arr = org.json.JSONArray()
+                    for (item in raw) {
+                        val repo = (item["repo"] ?: "").toString().trim()
+                        val url = (item["url"] ?: "").toString().trim()
+                        if (repo.isNotEmpty() && url.isNotEmpty()) {
+                            arr.put(org.json.JSONObject().apply {
+                                put("repo", repo)
+                                put("url", url)
+                            })
+                        }
+                    }
+                    GeminiBackgroundWorker.saveWatchTargets(applicationContext, arr.toString())
+                    GeminiPlatformView.addLog("BG_SYNC targets=${arr.length()}")
                     result.success(true)
                 }
                 "geminiSendError" -> {
@@ -3070,6 +3090,14 @@ object GeminiBackgroundWorker {
     private var lastSentSignature: String = ""
     @Volatile
     private var lastSentAtMs: Long = 0L
+    @Volatile
+    private var isBgZipChecking: Boolean = false
+    @Volatile
+    private var lastBgZipCheckMs: Long = 0L
+    private var bgZipRoundRobinIdx: Int = 0
+    private var bgZipWebView: WebView? = null
+    private const val KEY_WATCH_TARGETS = "bg_watch_targets_json"
+    private const val BG_ZIP_INTERVAL_MS = 40_000L
 
     private var activeWebView: WebView? = null
     private var timeoutRunnable: Runnable? = null
@@ -3210,6 +3238,371 @@ object GeminiBackgroundWorker {
                     ).show()
                 }
             } catch (_: Exception) {}
+        }
+    }
+
+    fun saveWatchTargets(context: Context, targetsJson: String) {
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_WATCH_TARGETS, targetsJson)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun loadWatchTargets(context: Context): List<Pair<String, String>> {
+        return try {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_WATCH_TARGETS, "[]") ?: "[]"
+            val arr = JSONArray(raw)
+            val out = mutableListOf<Pair<String, String>>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val repo = obj.optString("repo", "").trim()
+                val url = obj.optString("url", "").trim()
+                if (repo.isNotEmpty() && url.isNotEmpty()) {
+                    out.add(Pair(repo, url))
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun checkNextWatchTarget(context: Context) {
+        val now = System.currentTimeMillis()
+        if (isBgZipChecking) return
+        if (now - lastBgZipCheckMs < BG_ZIP_INTERVAL_MS) return
+        val targets = loadWatchTargets(context)
+        if (targets.isEmpty()) return
+        val idx = bgZipRoundRobinIdx % targets.size
+        bgZipRoundRobinIdx = (idx + 1) % targets.size
+        val (repo, chatUrl) = targets[idx]
+
+        // Skip if foreground Gemini tab is already open on this exact chat
+        val liveUrl = (GeminiPlatformView.activeInstance?.currentUrl() ?: "").trim()
+        val normLive = liveUrl.substringBefore("#").substringBefore("?").trimEnd('/').lowercase()
+        val normTarget = chatUrl.substringBefore("#").substringBefore("?").trimEnd('/').lowercase()
+        if (normLive.isNotEmpty() && normLive == normTarget && GeminiPlatformView.activeInstance != null) {
+            lastBgZipCheckMs = now
+            return
+        }
+
+        lastBgZipCheckMs = now
+        checkChatForNewZipHeadless(context.applicationContext, repo, chatUrl)
+    }
+
+    private fun seenPrefKey(repo: String): String =
+        "seen_zips_${repo.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun checkChatForNewZipHeadless(context: Context, repo: String, chatUrl: String) {
+        if (isBgZipChecking) return
+        isBgZipChecking = true
+        GeminiPlatformView.addLog("BG_SCAN start repo=$repo url=${chatUrl.take(80)}")
+
+        mainHandler.post {
+            var cleaned = false
+            fun cleanup() {
+                if (cleaned) return
+                cleaned = true
+                isBgZipChecking = false
+                try {
+                    bgZipWebView?.stopLoading()
+                    bgZipWebView?.destroy()
+                } catch (_: Exception) {}
+                bgZipWebView = null
+            }
+
+            // Hard safety timeout so headless WebView never leaks memory
+            mainHandler.postDelayed({
+                if (!cleaned) {
+                    GeminiPlatformView.addLog("BG_SCAN timeout repo=$repo")
+                    cleanup()
+                }
+            }, 34_000L)
+
+            try {
+                val wv = WebView(context)
+                bgZipWebView = wv
+                val s = wv.settings
+                s.javaScriptEnabled = true
+                s.domStorageEnabled = true
+                s.databaseEnabled = true
+                s.allowFileAccess = true
+                s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                s.userAgentString = CHROME_MOBILE_UA
+
+                val cookieMgr = CookieManager.getInstance()
+                cookieMgr.setAcceptCookie(true)
+                cookieMgr.setAcceptThirdPartyCookies(wv, true)
+
+                var downloadStarted = false
+                wv.addJavascriptInterface(
+                    DntZipBlobBridge(
+                        context = context,
+                        onSaved = {
+                            downloadStarted = true
+                            GeminiPlatformView.addLog("BG_SAVED OK repo=$repo -> Download/")
+                            mainHandler.postDelayed({ cleanup() }, 1500L)
+                        },
+                        onLog = { m -> GeminiPlatformView.addLog("BG_$m") }
+                    ),
+                    "DntZipBlobBridge"
+                )
+                wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                    downloadStarted = true
+                    GeminiPlatformView.addLog("BG_DL_LISTENER repo=$repo url=${url.take(90)}")
+                    try {
+                        handleBlobOrHttpDownload(
+                            context = context,
+                            webView = wv,
+                            url = url,
+                            userAgent = userAgent,
+                            contentDisposition = contentDisposition,
+                            mimeType = mimeType,
+                            onBlobSaved = {
+                                GeminiPlatformView.addLog("BG_DL_OK repo=$repo")
+                                mainHandler.postDelayed({ cleanup() }, 1500L)
+                            }
+                        )
+                    } catch (e: Exception) {
+                        GeminiPlatformView.addLog("BG_DL_ERR ${e.message}")
+                    }
+                }
+
+                // Helper bridge receiver using a tiny inline object
+                wv.addJavascriptInterface(object {
+                    @JavascriptInterface
+                    fun onCards(keysJson: String, labelsJson: String) {
+                        try {
+                            val keysArr = JSONArray(keysJson)
+                            val labelsArr = JSONArray(labelsJson)
+                            val keys = mutableListOf<String>()
+                            val labels = mutableListOf<String>()
+                            for (i in 0 until keysArr.length()) {
+                                keys.add(keysArr.optString(i, ""))
+                                labels.add(labelsArr.optString(i, "ZIP"))
+                            }
+                            if (keys.isEmpty()) return
+
+                            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                            val pKey = seenPrefKey(repo)
+                            val hasBaseline = prefs.contains(pKey)
+                            val seenSet = (prefs.getStringSet(pKey, emptySet()) ?: emptySet()).toMutableSet()
+
+                            if (!hasBaseline) {
+                                seenSet.addAll(keys)
+                                prefs.edit().putStringSet(pKey, seenSet).apply()
+                                GeminiPlatformView.addLog("BG_BASELINE repo=$repo count=${keys.size}")
+                                mainHandler.post { cleanup() }
+                                return
+                            }
+
+                            var newIdx = -1
+                            for (i in keys.indices) {
+                                val k = keys[i]
+                                if (k.isNotEmpty() && !seenSet.contains(k)) {
+                                    newIdx = i
+                                    break
+                                }
+                            }
+
+                            if (newIdx < 0) {
+                                GeminiPlatformView.addLog("BG_NO_NEW repo=$repo cards=${keys.size}")
+                                mainHandler.post { cleanup() }
+                                return
+                            }
+
+                            val newKey = keys[newIdx]
+                            val newLabel = labels.getOrElse(newIdx) { "ZIP" }.take(60)
+                            seenSet.add(newKey)
+                            prefs.edit().putStringSet(pKey, seenSet).apply()
+                            GeminiPlatformView.addLog("BG_NEW_ZIP repo=$repo label=$newLabel")
+
+                            mainHandler.post {
+                                try {
+                                    BuildMonitorService.postBuildAlertNotification(
+                                        context = context,
+                                        id = 9600 + (repo.hashCode() and 0x7F),
+                                        title = "Tự tải ZIP mới từ Gemini",
+                                        body = "${repo.substringAfter('/')}: $newLabel",
+                                        status = "running",
+                                        openTab = "gemini"
+                                    )
+                                } catch (_: Exception) {}
+                                val clickJs = listOf(
+                                    "(function(){",
+                                    "if (window.__dntBgClickCard) window.__dntBgClickCard(" + newIdx + ");",
+                                    "})();"
+                                ).joinToString("\n")
+                                wv.evaluateJavascript(clickJs, null)
+                                mainHandler.postDelayed({
+                                    if (!downloadStarted) {
+                                        GeminiPlatformView.addLog("BG_CLICK_NO_DL repo=$repo")
+                                    }
+                                    cleanup()
+                                }, 18_000L)
+                            }
+                        } catch (e: Exception) {
+                            GeminiPlatformView.addLog("BG_CARDS_ERR ${e.message}")
+                            mainHandler.post { cleanup() }
+                        }
+                    }
+                }, "DntBgZipBridge")
+
+                var scanInjected = false
+                fun injectScanJs() {
+                    if (cleaned) return
+                    val js = listOf(
+                        "(function(){",
+                        "if (!window.__dntDownloadHooked) {",
+                        "  window.__dntDownloadHooked = true;",
+                        "  function sendBlob(url, name){",
+                        "    fetch(url).then(function(r){ return r.blob(); }).then(function(b){",
+                        "      var rd = new FileReader();",
+                        "      rd.onloadend = function(){",
+                        "        var res = rd.result || '';",
+                        "        var idx = res.indexOf(',');",
+                        "        var b64 = idx >= 0 ? res.substring(idx + 1) : res;",
+                        "        if (window.DntZipBlobBridge && b64) window.DntZipBlobBridge.saveBase64File(name || 'gemini_fix.zip', b64);",
+                        "      };",
+                        "      rd.readAsDataURL(b);",
+                        "    }).catch(function(){});",
+                        "  }",
+                        "  const origC = HTMLAnchorElement.prototype.click;",
+                        "  HTMLAnchorElement.prototype.click = function(){",
+                        "    try {",
+                        "      const h = (this.getAttribute('href') || this.href || '').trim();",
+                        "      const d = (this.getAttribute('download') || '').trim();",
+                        "      if (h.indexOf('blob:') === 0) { sendBlob(h, d || 'gemini_fix.zip'); return; }",
+                        "      if (d && (h.indexOf('http://') === 0 || h.indexOf('https://') === 0)) {",
+                        "        if (window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) { window.DntZipBlobBridge.saveHttpUrl(h, d); return; }",
+                        "      }",
+                        "    } catch (e) {}",
+                        "    return origC.apply(this, arguments);",
+                        "  };",
+                        "  const origO = window.open;",
+                        "  window.open = function(u){",
+                        "    try {",
+                        "      const s = String(u || '').trim();",
+                        "      const sl = s.toLowerCase();",
+                        "      if (sl.indexOf('blob:') === 0) { sendBlob(s, 'gemini_fix.zip'); return null; }",
+                        "      if (sl.indexOf('.zip') >= 0 || sl.indexOf('download') >= 0 || sl.indexOf('export') >= 0) {",
+                        "        if (window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) { window.DntZipBlobBridge.saveHttpUrl(s, ''); return null; }",
+                        "      }",
+                        "    } catch (e) {}",
+                        "    return origO.apply(this, arguments);",
+                        "  };",
+                        "}",
+                        "function queryAllDeep(root, sel){",
+                        "  const res = [];",
+                        "  function walk(node){",
+                        "    if (!node || !node.querySelectorAll) return;",
+                        "    try { node.querySelectorAll(sel).forEach(function(n){ res.push(n); }); } catch (e) {}",
+                        "    try { node.querySelectorAll('*').forEach(function(n){ if (n.shadowRoot) walk(n.shadowRoot); }); } catch (e) {}",
+                        "  }",
+                        "  walk(root);",
+                        "  return res;",
+                        "}",
+                        "function isUserPromptArea(el){",
+                        "  return !!(el && el.closest && el.closest('rich-textarea, form, input-container, user-query, .user-query-container, code, pre'));",
+                        "}",
+                        "function collectZipLinks(){",
+                        "  const out = [];",
+                        "  const seen = new Set();",
+                        "  function pushUnique(el){ if (el && !seen.has(el)) { seen.add(el); out.push(el); } }",
+                        "  queryAllDeep(document, 'span, div, p, small').forEach(function(leaf){",
+                        "    if (leaf.children && leaf.children.length > 0) return;",
+                        "    if (isUserPromptArea(leaf)) return;",
+                        "    const lt = (leaf.textContent || '').trim().toLowerCase();",
+                        "    const ok = (lt === 'zip' || lt.endsWith('.zip') || /^zip(\\s|[·•\\-]|$)/i.test(lt) || /^tệp\\s+zip/i.test(lt));",
+                        "    if (!ok) return;",
+                        "    let card = leaf.closest ? leaf.closest('button, a[href], [role=\"button\"]') : null;",
+                        "    if (!card) {",
+                        "      let p = leaf.parentElement;",
+                        "      for (let k = 0; k < 6 && p; k++, p = p.parentElement) {",
+                        "        const pt = ((p.innerText || p.textContent) || '').trim();",
+                        "        if (pt.length > 3 && pt.length <= 240) {",
+                        "          const btn = p.querySelector('button, a[href], [role=\"button\"]');",
+                        "          if (btn) { card = btn; break; }",
+                        "          if (p.querySelector('svg, mat-icon')) { card = p; break; }",
+                        "        }",
+                        "      }",
+                        "    }",
+                        "    if (card) pushUnique(card);",
+                        "  });",
+                        "  queryAllDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
+                        "    if (isUserPromptArea(el)) return;",
+                        "    const h = (el.getAttribute('href') || '').toLowerCase();",
+                        "    const d = (el.getAttribute('download') || '').toLowerCase();",
+                        "    const it = ((el.innerText || el.textContent) || '').trim();",
+                        "    const tc = (el.textContent || '').trim();",
+                        "    const itl = it.toLowerCase();",
+                        "    const a = (el.getAttribute('aria-label') || '').toLowerCase();",
+                        "    const ti = (el.getAttribute('title') || '').toLowerCase();",
+                        "    if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0 || ti.indexOf('.zip') >= 0) { pushUnique(el); return; }",
+                        "    if (it.length > 0 && it.length <= 220 && (itl.indexOf('.zip') >= 0 || /(^|[\\s\\n])zip($|[\\s\\n·•\\-])/i.test(it) || /[0-9a-z_-]zip$/i.test(tc))) { pushUnique(el); return; }",
+                        "  });",
+                        "  return out;",
+                        "}",
+                        "function keyOf(el){",
+                        "  const h = (el.getAttribute('href') || '').trim();",
+                        "  const t = ((el.innerText || el.textContent) || '').replace(/\\s+/g, ' ').trim();",
+                        "  return h ? ('h:' + h) : ('t:' + t);",
+                        "}",
+                        "const list = collectZipLinks();",
+                        "window.__dntBgCards = list;",
+                        "window.__dntBgClickCard = function(idx){",
+                        "  const el = (window.__dntBgCards || [])[idx];",
+                        "  if (!el) return;",
+                        "  let target = el;",
+                        "  if (el.querySelectorAll) {",
+                        "    const btns = el.querySelectorAll('button, a[href], [role=\"button\"]');",
+                        "    for (let i = 0; i < btns.length; i++) {",
+                        "      const lbl = ((btns[i].getAttribute('aria-label') || '') + ' ' + (btns[i].getAttribute('title') || '')).toLowerCase();",
+                        "      if (lbl.indexOf('download') >= 0 || lbl.indexOf('tải') >= 0 || lbl.indexOf('save') >= 0) { target = btns[i]; break; }",
+                        "    }",
+                        "    if (target === el && btns.length > 0) target = btns[0];",
+                        "  }",
+                        "  const href = (target.getAttribute && target.getAttribute('href') || '').trim();",
+                        "  if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+                        "    window.DntZipBlobBridge.saveHttpUrl(href, '');",
+                        "    return;",
+                        "  }",
+                        "  const opts = { bubbles: true, cancelable: true, composed: true, view: window };",
+                        "  try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}",
+                        "  try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}",
+                        "  try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}",
+                        "  try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}",
+                        "  try { target.dispatchEvent(new MouseEvent('click', opts)); } catch (e) {}",
+                        "  try { target.click(); } catch (e) {}",
+                        "};",
+                        "if (list.length > 0 && window.DntBgZipBridge && window.DntBgZipBridge.onCards) {",
+                        "  const ks = list.map(keyOf);",
+                        "  const ls = list.map(function(el){ return ((el.innerText || el.textContent) || 'ZIP').replace(/\\s+/g, ' ').trim(); });",
+                        "  window.DntBgZipBridge.onCards(JSON.stringify(ks), JSON.stringify(ls));",
+                        "}",
+                        "})();"
+                    ).joinToString("\n")
+                    wv.evaluateJavascript(js, null)
+                }
+
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (scanInjected) return
+                        scanInjected = true
+                        mainHandler.postDelayed({ injectScanJs() }, 3500L)
+                        mainHandler.postDelayed({ injectScanJs() }, 8500L)
+                    }
+                }
+                wv.loadUrl(chatUrl)
+            } catch (e: Exception) {
+                GeminiPlatformView.addLog("BG_SCAN_ERR ${e.message}")
+                cleanup()
+            }
         }
     }
 

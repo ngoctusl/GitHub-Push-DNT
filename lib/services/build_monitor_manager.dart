@@ -119,6 +119,7 @@ class BuildMonitorManager extends ChangeNotifier {
       _geminiUrls[repoFullName] = trimmed;
     }
     await storage.saveRepoGeminiUrls(_geminiUrls);
+    await _syncGeminiAutoDlTargetsToNative();
     notifyListeners();
     if (activeRunningCount > 0) {
       await _syncForegroundServiceState();
@@ -138,7 +139,19 @@ class BuildMonitorManager extends ChangeNotifier {
       _geminiAutoDownloadByRepo.remove(repoFullName);
     }
     await storage.saveRepoGeminiAutoDownloadMap(_geminiAutoDownloadByRepo);
+    await _syncGeminiAutoDlTargetsToNative();
     notifyListeners();
+  }
+
+  Future<void> _syncGeminiAutoDlTargetsToNative() async {
+    final targets = <Map<String, String>>[];
+    for (final entry in _geminiAutoDownloadByRepo.entries) {
+      if (!entry.value) continue;
+      final url = (_geminiUrls[entry.key] ?? '').trim();
+      if (url.isEmpty || !url.toLowerCase().contains('gemini.google.com/app/')) continue;
+      targets.add({'repo': entry.key, 'url': url});
+    }
+    await nativeBridge.syncGeminiAutoDownloadTargets(targets);
   }
 
   bool get autoFixWithGemini => _autoFixWithGemini;
@@ -207,6 +220,7 @@ class BuildMonitorManager extends ChangeNotifier {
     _geminiUrls = await storage.getRepoGeminiUrls();
     _geminiAutoDownloadByRepo = await storage.getRepoGeminiAutoDownloadMap();
     _autoFixWithGemini = await storage.getGeminiAutoFixEnabled();
+    await _syncGeminiAutoDlTargetsToNative();
     _pollSeconds = await storage.getPollSeconds();
     if (_watchedRepos.isEmpty) {
       _watchedRepos = await storage.getWatchedRepos();

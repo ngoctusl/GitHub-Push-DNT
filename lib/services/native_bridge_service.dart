@@ -239,6 +239,14 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
+  Future<void> syncGeminiAutoDownloadTargets(List<Map<String, String>> targets) async {
+    try {
+      await _channel.invokeMethod('geminiSyncAutoDlTargets', {
+        'targets': targets,
+      });
+    } catch (_) {}
+  }
+
   Future<bool> sendErrorToGeminiTab({
     required String url,
     required String prompt,
