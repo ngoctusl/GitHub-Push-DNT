@@ -59,10 +59,11 @@ class _BuildsScreenState extends State<BuildsScreen> {
         ? widget.monitor.displayNameFor(repoFullName)
         : originalName;
     final currentGeminiUrl = widget.monitor.geminiChatUrlFor(repoFullName) ?? '';
+    bool alwaysAutoDl = widget.monitor.geminiAutoDownloadFor(repoFullName);
     final ctrl = TextEditingController(text: currentCustom);
     final urlCtrl = TextEditingController(text: currentGeminiUrl);
 
-    final result = await showDialog<Map<String, String>?>(
+    final result = await showDialog<Map<String, dynamic>?>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) {
@@ -108,12 +109,27 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       color: isShareLink ? const Color(0xFFF59E0B) : Theme.of(ctx).colorScheme.outline,
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text(
+                      'Tự tải mọi ZIP mới khi chat',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Tự bấm tải mọi thẻ ZIP mới xuất hiện trong khung chat dự án này (kể cả khi bạn tự chat tay).',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                    value: alwaysAutoDl,
+                    onChanged: (v) => setDlgState(() => alwaysAutoDl = v),
+                  ),
                 ],
               ),
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(ctx, {'name': '', 'url': ''}),
+                onPressed: () => Navigator.pop(ctx, {'name': '', 'url': '', 'autoDl': false}),
                 child: const Text('Mặc định'),
               ),
               TextButton(
@@ -124,6 +140,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 onPressed: () => Navigator.pop(ctx, {
                   'name': ctrl.text.trim(),
                   'url': urlCtrl.text.trim(),
+                  'autoDl': alwaysAutoDl,
                 }),
                 child: const Text('Lưu'),
               ),
@@ -134,8 +151,9 @@ class _BuildsScreenState extends State<BuildsScreen> {
     );
 
     if (result == null) return;
-    await widget.monitor.setRepoDisplayName(repoFullName, result['name'] ?? '');
-    await widget.monitor.setRepoGeminiChatUrl(repoFullName, result['url'] ?? '');
+    await widget.monitor.setRepoDisplayName(repoFullName, (result['name'] ?? '').toString());
+    await widget.monitor.setRepoGeminiChatUrl(repoFullName, (result['url'] ?? '').toString());
+    await widget.monitor.setRepoGeminiAutoDownload(repoFullName, result['autoDl'] == true);
     if (!mounted) return;
     final shown = widget.monitor.displayNameFor(repoFullName);
     final hasUrl = widget.monitor.geminiChatUrlFor(repoFullName) != null;

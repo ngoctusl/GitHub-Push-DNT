@@ -217,6 +217,14 @@ class NativeBridgeService {
     }
   }
 
+  Future<void> setGeminiAlwaysAutoDownload(bool enabled) async {
+    try {
+      await _channel.invokeMethod('geminiSetAlwaysAutoDownload', {
+        'enabled': enabled,
+      });
+    } catch (_) {}
+  }
+
   Future<bool> sendErrorToGeminiTab({
     required String url,
     required String prompt,

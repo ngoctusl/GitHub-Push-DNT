@@ -1428,6 +1428,11 @@ class MainActivity : FlutterActivity() {
                 "geminiGetCurrentUrl" -> {
                     result.success(GeminiPlatformView.activeInstance?.currentUrl() ?: "https://gemini.google.com/app")
                 }
+                "geminiSetAlwaysAutoDownload" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    GeminiPlatformView.activeInstance?.setAlwaysAutoDownload(enabled)
+                    result.success(true)
+                }
                 "geminiSendError" -> {
                     val url = call.argument<String>("url") ?: "https://gemini.google.com/app"
                     val prompt = call.argument<String>("prompt") ?: ""
@@ -2512,6 +2517,7 @@ class GeminiPlatformView(
     private var pendingAutoDownload: Boolean = false
     private var awaitingLoadToSend: Boolean = false
     private var lastReportedUrl: String = ""
+    private var alwaysAutoDownloadZip: Boolean = false
 
     private fun reportUrl(url: String?) {
         val u = (url ?: "").trim()
@@ -2560,6 +2566,9 @@ class GeminiPlatformView(
                 reportUrl(url)
                 try { CookieManager.getInstance().flush() } catch (_: Exception) {}
                 val u = (url ?: "").lowercase()
+                if (alwaysAutoDownloadZip && u.contains("gemini.google.com")) {
+                    injectAlwaysAutoDownloadWatcher(true)
+                }
                 if (awaitingLoadToSend && pendingPrompt.isNotEmpty() && u.contains("gemini.google.com")) {
                     awaitingLoadToSend = false
                     val p = pendingPrompt
@@ -2610,6 +2619,79 @@ class GeminiPlatformView(
     }
 
     fun currentUrl(): String = webView.url ?: "https://gemini.google.com/app"
+
+    fun setAlwaysAutoDownload(enabled: Boolean) {
+        alwaysAutoDownloadZip = enabled
+        mainHandler.post {
+            injectAlwaysAutoDownloadWatcher(enabled)
+        }
+    }
+
+    private fun injectAlwaysAutoDownloadWatcher(enabled: Boolean) {
+        if (!enabled) {
+            webView.evaluateJavascript(
+                "if(window.__dntAlwaysZipTimer){clearInterval(window.__dntAlwaysZipTimer);window.__dntAlwaysZipTimer=null;}",
+                null
+            )
+            return
+        }
+        val js = listOf(
+            "(function(){",
+            "if (window.__dntAlwaysZipTimer) { clearInterval(window.__dntAlwaysZipTimer); window.__dntAlwaysZipTimer = null; }",
+            "function collectZipLinks(){",
+            "  const out = [];",
+            "  const seen = new Set();",
+            "  function pushUnique(el){ if (el && !seen.has(el)) { seen.add(el); out.push(el); } }",
+            "  document.querySelectorAll('a[href], button, [role=\"button\"]').forEach(function(el){",
+            "    if (el.closest('rich-textarea, form, input-container')) return;",
+            "    const h = (el.getAttribute('href') || '').toLowerCase();",
+            "    const d = (el.getAttribute('download') || '').toLowerCase();",
+            "    const t = (el.textContent || '').trim();",
+            "    const tl = t.toLowerCase();",
+            "    const a = (el.getAttribute('aria-label') || '').toLowerCase();",
+            "    const ti = (el.getAttribute('title') || '').toLowerCase();",
+            "    if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0 || ti.indexOf('.zip') >= 0) { pushUnique(el); return; }",
+            "    if (t.length > 0 && t.length <= 180 && (tl.indexOf('.zip') >= 0 || /(^|[\\s\\n])zip($|[\\s\\n])/i.test(t))) { pushUnique(el); return; }",
+            "    if (a.indexOf('download') >= 0 || a.indexOf('tải xuống') >= 0 || ti.indexOf('download') >= 0) {",
+            "      let p = el.parentElement;",
+            "      for (let k = 0; k < 3 && p; k++, p = p.parentElement) {",
+            "        const pt = (p.textContent || '').trim();",
+            "        if (pt.length > 0 && pt.length <= 220 && /(^|[\\s\\n.])zip($|[\\s\\n])/i.test(pt)) { pushUnique(el); return; }",
+            "      }",
+            "    }",
+            "  });",
+            "  return out;",
+            "}",
+            "function keyOf(el){",
+            "  const h = (el.getAttribute('href') || '').trim();",
+            "  const t = (el.textContent || '').replace(/\\s+/g, ' ').trim();",
+            "  return h ? ('h:' + h) : ('t:' + t);",
+            "}",
+            "let lastUrl = location.href;",
+            "const seenKeys = new Set();",
+            "collectZipLinks().forEach(function(el){ seenKeys.add(keyOf(el)); });",
+            "window.__dntAlwaysZipTimer = setInterval(function(){",
+            "  if (location.href !== lastUrl) {",
+            "    lastUrl = location.href;",
+            "    seenKeys.clear();",
+            "    collectZipLinks().forEach(function(el){ seenKeys.add(keyOf(el)); });",
+            "    return;",
+            "  }",
+            "  const links = collectZipLinks();",
+            "  for (let i = 0; i < links.length; i++) {",
+            "    const el = links[i];",
+            "    const k = keyOf(el);",
+            "    if (!seenKeys.has(k)) {",
+            "      seenKeys.add(k);",
+            "      setTimeout(function(){ try { el.click(); } catch (e) {} }, 900);",
+            "      break;",
+            "    }",
+            "  }",
+            "}, 2500);",
+            "})();"
+        ).joinToString("\n")
+        webView.evaluateJavascript(js, null)
+    }
 
     fun sendErrorPrompt(url: String, prompt: String, autoDownloadZip: Boolean) {
         if (!GeminiBackgroundWorker.shouldAllowPromptSend(url, prompt)) return

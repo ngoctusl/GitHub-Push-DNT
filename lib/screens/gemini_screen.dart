@@ -22,6 +22,7 @@ class _GeminiScreenState extends State<GeminiScreen> {
   String _selectedRepo = '';
   String _currentUrl = 'https://gemini.google.com/app';
   Timer? _urlSyncTimer;
+  bool? _lastSyncedAlwaysDl;
 
   @override
   void initState() {
@@ -278,6 +279,12 @@ class _GeminiScreenState extends State<GeminiScreen> {
         final autoFix = widget.monitor.autoFixWithGemini;
         final matchedRepo = _matchedRepoForUrl(_currentUrl);
         final isSpecificChat = _isSpecificGeminiChatUrl(_currentUrl);
+        final repoAutoDl =
+            matchedRepo != null && widget.monitor.geminiAutoDownloadFor(matchedRepo);
+        if (_lastSyncedAlwaysDl != repoAutoDl) {
+          _lastSyncedAlwaysDl = repoAutoDl;
+          widget.nativeBridge.setGeminiAlwaysAutoDownload(repoAutoDl);
+        }
 
         return Column(
           children: [
@@ -411,15 +418,57 @@ class _GeminiScreenState extends State<GeminiScreen> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 if (matchedRepo != null)
-                                  Text(
-                                    'Đã gắn: ${widget.monitor.displayNameFor(matchedRepo)}',
-                                    style: const TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                      color: Color(0xFF22C55E),
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          'Đã gắn: ${widget.monitor.displayNameFor(matchedRepo)}',
+                                          style: const TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFF22C55E),
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(6),
+                                        onTap: () async {
+                                          await widget.monitor.setRepoGeminiAutoDownload(
+                                            matchedRepo,
+                                            !repoAutoDl,
+                                          );
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            color: repoAutoDl
+                                                ? const Color(0xFF0EA5E9).withValues(alpha: 0.22)
+                                                : (isDark
+                                                    ? const Color(0xFF1E293B)
+                                                    : const Color(0xFFE2E8F0)),
+                                            borderRadius: BorderRadius.circular(5),
+                                            border: Border.all(
+                                              color: repoAutoDl
+                                                  ? const Color(0xFF38BDF8)
+                                                  : Colors.transparent,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            repoAutoDl ? '⬇ Tự tải ZIP: Bật' : '⬇ Tự tải ZIP: Tắt',
+                                            style: TextStyle(
+                                              fontSize: 9.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: repoAutoDl
+                                                  ? const Color(0xFF38BDF8)
+                                                  : Theme.of(context).colorScheme.outline,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                               ],
                             ),

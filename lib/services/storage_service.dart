@@ -30,6 +30,7 @@ class StorageService {
   static const String _keyRepoDisplayNames = 'dnt_repo_display_names_json';
   static const String _keyRepoGeminiUrls = 'dnt_repo_gemini_urls_json';
   static const String _keyGeminiAutoFix = 'dnt_gemini_auto_fix_enabled';
+  static const String _keyRepoGeminiAutoDl = 'dnt_repo_gemini_auto_dl_json';
 
   Future<String?> getToken() async {
     final prefs = await _prefs();
@@ -296,5 +297,23 @@ class StorageService {
   Future<void> saveGeminiAutoFixEnabled(bool enabled) async {
     final prefs = await _prefs();
     await prefs.setBool(_keyGeminiAutoFix, enabled);
+  }
+
+  Future<Map<String, bool>> getRepoGeminiAutoDownloadMap() async {
+    final prefs = await _prefs();
+    final raw = prefs.getString(_keyRepoGeminiAutoDl);
+    if (raw == null || raw.isEmpty) return <String, bool>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v == true));
+      }
+    } catch (_) {}
+    return <String, bool>{};
+  }
+
+  Future<void> saveRepoGeminiAutoDownloadMap(Map<String, bool> map) async {
+    final prefs = await _prefs();
+    await prefs.setString(_keyRepoGeminiAutoDl, jsonEncode(map));
   }
 }
