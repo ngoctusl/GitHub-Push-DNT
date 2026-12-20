@@ -1430,6 +1430,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "geminiSetAlwaysAutoDownload" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
+                    GeminiPlatformView.desiredAlwaysAutoDownload = enabled
                     GeminiPlatformView.activeInstance?.setAlwaysAutoDownload(enabled)
                     result.success(true)
                 }
@@ -2507,6 +2508,8 @@ class GeminiPlatformView(
         var activeInstance: GeminiPlatformView? = null
         @Volatile
         var onUrlChanged: ((String) -> Unit)? = null
+        @Volatile
+        var desiredAlwaysAutoDownload: Boolean = false
         private const val CHROME_MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
@@ -2517,7 +2520,7 @@ class GeminiPlatformView(
     private var pendingAutoDownload: Boolean = false
     private var awaitingLoadToSend: Boolean = false
     private var lastReportedUrl: String = ""
-    private var alwaysAutoDownloadZip: Boolean = false
+    private var alwaysAutoDownloadZip: Boolean = desiredAlwaysAutoDownload
 
     private fun reportUrl(url: String?) {
         val u = (url ?: "").trim()
@@ -2559,6 +2562,12 @@ class GeminiPlatformView(
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 reportUrl(url)
+                val u = (url ?: "").lowercase()
+                if (alwaysAutoDownloadZip && u.contains("gemini.google.com")) {
+                    mainHandler.postDelayed({
+                        if (alwaysAutoDownloadZip) injectAlwaysAutoDownloadWatcher(true)
+                    }, 900L)
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -2621,9 +2630,14 @@ class GeminiPlatformView(
     fun currentUrl(): String = webView.url ?: "https://gemini.google.com/app"
 
     fun setAlwaysAutoDownload(enabled: Boolean) {
+        val changed = (alwaysAutoDownloadZip != enabled)
         alwaysAutoDownloadZip = enabled
+        desiredAlwaysAutoDownload = enabled
         mainHandler.post {
             injectAlwaysAutoDownloadWatcher(enabled)
+            if (changed && enabled) {
+                Toast.makeText(context, "Đang canh tự tải ZIP mới trên khung chat này", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -2638,16 +2652,26 @@ class GeminiPlatformView(
         val js = listOf(
             "(function(){",
             "if (window.__dntAlwaysZipTimer) { clearInterval(window.__dntAlwaysZipTimer); window.__dntAlwaysZipTimer = null; }",
+            "function queryAllDeep(root, sel){",
+            "  const res = [];",
+            "  function walk(node){",
+            "    if (!node || !node.querySelectorAll) return;",
+            "    try { node.querySelectorAll(sel).forEach(function(n){ res.push(n); }); } catch (e) {}",
+            "    try { node.querySelectorAll('*').forEach(function(n){ if (n.shadowRoot) walk(n.shadowRoot); }); } catch (e) {}",
+            "  }",
+            "  walk(root);",
+            "  return res;",
+            "}",
             "function collectZipLinks(){",
             "  const out = [];",
             "  const seen = new Set();",
             "  function pushUnique(el){ if (el && !seen.has(el)) { seen.add(el); out.push(el); } }",
-            "  document.querySelectorAll('span, div, p, small').forEach(function(leaf){",
+            "  queryAllDeep(document, 'span, div, p, small').forEach(function(leaf){",
             "    if (leaf.children && leaf.children.length > 0) return;",
-            "    if (leaf.closest('rich-textarea, form, input-container, code, pre')) return;",
+            "    if (leaf.closest && leaf.closest('rich-textarea, form, input-container, code, pre')) return;",
             "    const lt = (leaf.textContent || '').trim().toLowerCase();",
             "    if (lt !== 'zip' && !lt.endsWith('.zip')) return;",
-            "    let card = leaf.closest('button, a[href], [role=\"button\"]');",
+            "    let card = leaf.closest ? leaf.closest('button, a[href], [role=\"button\"]') : null;",
             "    if (!card) {",
             "      let p = leaf.parentElement;",
             "      for (let k = 0; k < 5 && p; k++, p = p.parentElement) {",
@@ -2661,8 +2685,8 @@ class GeminiPlatformView(
             "    }",
             "    if (card) pushUnique(card);",
             "  });",
-            "  document.querySelectorAll('a[href], button, [role=\"button\"]').forEach(function(el){",
-            "    if (el.closest('rich-textarea, form, input-container')) return;",
+            "  queryAllDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
+            "    if (el.closest && el.closest('rich-textarea, form, input-container')) return;",
             "    const h = (el.getAttribute('href') || '').toLowerCase();",
             "    const d = (el.getAttribute('download') || '').toLowerCase();",
             "    const it = ((el.innerText || el.textContent) || '').trim();",
@@ -2680,16 +2704,37 @@ class GeminiPlatformView(
             "  const t = ((el.innerText || el.textContent) || '').replace(/\\s+/g, ' ').trim();",
             "  return h ? ('h:' + h) : ('t:' + t);",
             "}",
+            "function dispatchRealClick(target){",
+            "  if (!target) return;",
+            "  try { target.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}",
+            "  const opts = { bubbles: true, cancelable: true, composed: true, view: window };",
+            "  try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}",
+            "  try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}",
+            "  try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}",
+            "  try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}",
+            "  try { target.dispatchEvent(new MouseEvent('click', opts)); } catch (e) {}",
+            "  try { target.click(); } catch (e) {}",
+            "}",
             "let lastUrl = location.href;",
+            "let hydrated = false;",
             "const seenKeys = new Set();",
-            "collectZipLinks().forEach(function(el){ seenKeys.add(keyOf(el)); });",
+            "function snapshotExisting(){",
+            "  const list = collectZipLinks();",
+            "  list.forEach(function(el){ seenKeys.add(keyOf(el)); });",
+            "  if (list.length > 0) hydrated = true;",
+            "}",
+            "snapshotExisting();",
+            "setTimeout(function(){ if (!hydrated) { snapshotExisting(); hydrated = true; } }, 1800);",
             "window.__dntAlwaysZipTimer = setInterval(function(){",
             "  if (location.href !== lastUrl) {",
             "    lastUrl = location.href;",
             "    seenKeys.clear();",
-            "    collectZipLinks().forEach(function(el){ seenKeys.add(keyOf(el)); });",
+            "    hydrated = false;",
+            "    snapshotExisting();",
+            "    setTimeout(function(){ if (!hydrated) { snapshotExisting(); hydrated = true; } }, 1800);",
             "    return;",
             "  }",
+            "  if (!hydrated) return;",
             "  const links = collectZipLinks();",
             "  for (let i = 0; i < links.length; i++) {",
             "    const el = links[i];",
@@ -2701,7 +2746,7 @@ class GeminiPlatformView(
             "      setTimeout(function(){",
             "        try {",
             "          const innerBtn = el.querySelector && el.querySelector('button, a[href], [role=\"button\"]');",
-            "          if (innerBtn) { innerBtn.click(); } else { el.click(); }",
+            "          dispatchRealClick(innerBtn || el);",
             "        } catch (e) {}",
             "      }, 1100);",
             "      break;",
@@ -2741,16 +2786,26 @@ class GeminiPlatformView(
             "(function(){",
             "const promptText = " + quoted + ";",
             "const autoDl = " + watchFlag + ";",
+            "function queryAllDeep(root, sel){",
+            "  const res = [];",
+            "  function walk(node){",
+            "    if (!node || !node.querySelectorAll) return;",
+            "    try { node.querySelectorAll(sel).forEach(function(n){ res.push(n); }); } catch (e) {}",
+            "    try { node.querySelectorAll('*').forEach(function(n){ if (n.shadowRoot) walk(n.shadowRoot); }); } catch (e) {}",
+            "  }",
+            "  walk(root);",
+            "  return res;",
+            "}",
             "function collectZipLinks(){",
             "  const out = [];",
             "  const seen = new Set();",
             "  function pushUnique(el){ if (el && !seen.has(el)) { seen.add(el); out.push(el); } }",
-            "  document.querySelectorAll('span, div, p, small').forEach(function(leaf){",
+            "  queryAllDeep(document, 'span, div, p, small').forEach(function(leaf){",
             "    if (leaf.children && leaf.children.length > 0) return;",
-            "    if (leaf.closest('rich-textarea, form, input-container, code, pre')) return;",
+            "    if (leaf.closest && leaf.closest('rich-textarea, form, input-container, code, pre')) return;",
             "    const lt = (leaf.textContent || '').trim().toLowerCase();",
             "    if (lt !== 'zip' && !lt.endsWith('.zip')) return;",
-            "    let card = leaf.closest('button, a[href], [role=\"button\"]');",
+            "    let card = leaf.closest ? leaf.closest('button, a[href], [role=\"button\"]') : null;",
             "    if (!card) {",
             "      let p = leaf.parentElement;",
             "      for (let k = 0; k < 5 && p; k++, p = p.parentElement) {",
@@ -2764,8 +2819,8 @@ class GeminiPlatformView(
             "    }",
             "    if (card) pushUnique(card);",
             "  });",
-            "  document.querySelectorAll('a[href], button, [role=\"button\"]').forEach(function(el){",
-            "    if (el.closest('rich-textarea, form, input-container')) return;",
+            "  queryAllDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
+            "    if (el.closest && el.closest('rich-textarea, form, input-container')) return;",
             "    const h = (el.getAttribute('href') || '').toLowerCase();",
             "    const d = (el.getAttribute('download') || '').toLowerCase();",
             "    const it = ((el.innerText || el.textContent) || '').trim();",
@@ -2832,6 +2887,13 @@ class GeminiPlatformView(
     override fun getView(): View = webView
 
     override fun dispose() {
+        alwaysAutoDownloadZip = false
+        try {
+            webView.evaluateJavascript(
+                "if(window.__dntAlwaysZipTimer){clearInterval(window.__dntAlwaysZipTimer);window.__dntAlwaysZipTimer=null;}",
+                null
+            )
+        } catch (_: Exception) {}
         try { CookieManager.getInstance().flush() } catch (_: Exception) {}
         if (activeInstance === this) activeInstance = null
         webView.destroy()
@@ -3168,16 +3230,26 @@ object GeminiBackgroundWorker {
             "(function(){",
             "const promptText = " + quoted + ";",
             "const autoDl = " + watchFlag + ";",
+            "function queryAllDeep(root, sel){",
+            "  const res = [];",
+            "  function walk(node){",
+            "    if (!node || !node.querySelectorAll) return;",
+            "    try { node.querySelectorAll(sel).forEach(function(n){ res.push(n); }); } catch (e) {}",
+            "    try { node.querySelectorAll('*').forEach(function(n){ if (n.shadowRoot) walk(n.shadowRoot); }); } catch (e) {}",
+            "  }",
+            "  walk(root);",
+            "  return res;",
+            "}",
             "function collectZipLinks(){",
             "  const out = [];",
             "  const seen = new Set();",
             "  function pushUnique(el){ if (el && !seen.has(el)) { seen.add(el); out.push(el); } }",
-            "  document.querySelectorAll('span, div, p, small').forEach(function(leaf){",
+            "  queryAllDeep(document, 'span, div, p, small').forEach(function(leaf){",
             "    if (leaf.children && leaf.children.length > 0) return;",
-            "    if (leaf.closest('rich-textarea, form, input-container, code, pre')) return;",
+            "    if (leaf.closest && leaf.closest('rich-textarea, form, input-container, code, pre')) return;",
             "    const lt = (leaf.textContent || '').trim().toLowerCase();",
             "    if (lt !== 'zip' && !lt.endsWith('.zip')) return;",
-            "    let card = leaf.closest('button, a[href], [role=\"button\"]');",
+            "    let card = leaf.closest ? leaf.closest('button, a[href], [role=\"button\"]') : null;",
             "    if (!card) {",
             "      let p = leaf.parentElement;",
             "      for (let k = 0; k < 5 && p; k++, p = p.parentElement) {",
@@ -3191,8 +3263,8 @@ object GeminiBackgroundWorker {
             "    }",
             "    if (card) pushUnique(card);",
             "  });",
-            "  document.querySelectorAll('a[href], button, [role=\"button\"]').forEach(function(el){",
-            "    if (el.closest('rich-textarea, form, input-container')) return;",
+            "  queryAllDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
+            "    if (el.closest && el.closest('rich-textarea, form, input-container')) return;",
             "    const h = (el.getAttribute('href') || '').toLowerCase();",
             "    const d = (el.getAttribute('download') || '').toLowerCase();",
             "    const it = ((el.innerText || el.textContent) || '').trim();",

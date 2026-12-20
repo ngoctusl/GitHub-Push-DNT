@@ -333,7 +333,6 @@ class BuildMonitorManager extends ChangeNotifier {
           final latest = entry.value.first;
           if (!latest.isRunning) continue;
           final fullName = entry.key;
-          final repo = fullName.split('/').last;
           final prevVer = _latestReleaseByRepo[fullName]?.tagName;
           final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
           final transition = _formatVersionTransition(prevVer, targetVer);
@@ -560,12 +559,11 @@ class BuildMonitorManager extends ChangeNotifier {
 
       // If GitHub Actions already published the Release APK and is only running post-job cache saving,
       // mark the run completed immediately so the user doesn't wait on cache-save %.
+      bool earlyCompletedFromRelease = false;
       if (latest.isRunning) {
         final startedAt = latest.createdAt ?? latest.updatedAt;
-        final elapsedSec = startedAt != null
-            ? DateTime.now().difference(startedAt).inSeconds
-            : 0;
-        if (elapsedSec >= 45) {
+        final estEarly = estimateBuildProgress(fullName, latest);
+        if (estEarly.percent >= 55) {
           final liveRel = await api.getLatestRelease(owner, repo);
           if (liveRel != null) {
             final targetHint = _extractVersionHint(latest.commitMessage) ?? '';
@@ -581,6 +579,7 @@ class BuildMonitorManager extends ChangeNotifier {
               _latestReleaseByRepo[fullName] = liveRel;
               latest = latest.copyWithStatus('completed', 'success');
               sorted[0] = latest;
+              earlyCompletedFromRelease = true;
             }
           }
         }
@@ -614,7 +613,9 @@ class BuildMonitorManager extends ChangeNotifier {
           } else if (latest.isSuccess) {
             _lastPushedFilesByRepo.remove(fullName);
             _autoFixAttempts.remove(fullName);
-            final rel = await api.getLatestRelease(owner, repo);
+            final rel = earlyCompletedFromRelease
+                ? _latestReleaseByRepo[fullName]
+                : await api.getLatestRelease(owner, repo);
             _latestReleaseByRepo[fullName] = rel;
             final newVer = (rel != null && rel.tagName.isNotEmpty)
                 ? rel.tagName

@@ -91,6 +91,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   StreamSubscription<FileSystemEvent>? _dirSub;
   List<GitHubRepo> _repos = <GitHubRepo>[];
   DateTime? _lastEmptyRepoFetchAt;
+  DateTime? _lastPermCheckAt;
   Set<String> _processed = <String>{};
   final Map<String, DateTime> _failedPushCooldown = <String, DateTime>{};
   final List<PendingZipUpdate> _pendingUpdates = <PendingZipUpdate>[];
@@ -732,12 +733,11 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
   Future<void> scanNow({bool manual = true}) async {
     if (isScanning || !api.hasToken) return;
-    if (!manual) {
-      final policy = await storage.getNetworkPolicy();
-      final allowed = await nativeBridge.isNetworkAllowed(policy);
-      if (!allowed) return;
+    final nowCheck = DateTime.now();
+    if (manual || !hasPermission || _lastPermCheckAt == null || nowCheck.difference(_lastPermCheckAt!) >= const Duration(seconds: 30)) {
+      hasPermission = await nativeBridge.hasStoragePermission();
+      _lastPermCheckAt = nowCheck;
     }
-    hasPermission = await nativeBridge.hasStoragePermission();
     if (!hasPermission) {
       if (manual) {
         lastScanStatus = 'Cần cấp quyền truy cập bộ nhớ để quét thư mục Download.';
@@ -753,16 +753,6 @@ class ZipAutoWatcherService extends ChangeNotifier {
     }
 
     try {
-      if (_repos.isEmpty && api.hasToken) {
-        final now = DateTime.now();
-        if (_lastEmptyRepoFetchAt == null || now.difference(_lastEmptyRepoFetchAt!) >= const Duration(seconds: 60)) {
-          _lastEmptyRepoFetchAt = now;
-          try {
-            _repos = await api.listRepos();
-          } catch (_) {}
-        }
-      }
-
       final dir = Directory(watchFolder);
       if (!dir.existsSync()) {
         if (manual) lastScanStatus = 'Không tìm thấy thư mục $watchFolder.';
@@ -773,22 +763,57 @@ class ZipAutoWatcherService extends ChangeNotifier {
         await cleanupOldZips();
       }
 
-      final zipFiles = dir
-          .listSync(followLinks: false)
-          .whereType<File>()
-          .where((f) => f.path.toLowerCase().endsWith('.zip'))
-          .toList();
+      // Single-pass statSync to avoid O(N log N) repeated filesystem syscalls
+      final entries = <MapEntry<File, FileStat>>[];
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is File && entity.path.toLowerCase().endsWith('.zip')) {
+          try {
+            entries.add(MapEntry(entity, entity.statSync()));
+          } catch (_) {}
+        }
+      }
+      entries.sort((a, b) => b.value.modified.compareTo(a.value.modified));
 
-      zipFiles.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
-
-      int foundCount = 0;
-      for (final file in zipFiles.take(15)) {
-        final stat = file.statSync();
-        final maxBytes = maxWatchedZipBytes;
+      // Zero-MethodChannel fast-path: if no unprocessed ZIP exists on background tick, exit immediately
+      final maxBytes = maxWatchedZipBytes;
+      final candidates = <MapEntry<File, FileStat>>[];
+      for (final e in entries.take(15)) {
+        final stat = e.value;
         if (stat.size <= 0 || (maxBytes != null && stat.size > maxBytes)) continue;
-        final sig = _makeSignature(file.path, stat.size, stat.modified.millisecondsSinceEpoch);
+        final sig = _makeSignature(e.key.path, stat.size, stat.modified.millisecondsSinceEpoch);
         if (!manual && _processed.contains(sig)) continue;
         if (_pendingUpdates.any((u) => u.signature == sig)) continue;
+        candidates.add(e);
+      }
+
+      if (candidates.isEmpty) {
+        if (manual) {
+          lastScanStatus = 'Không có tệp ZIP mới nào trong $watchFolder.';
+        }
+        return;
+      }
+
+      if (!manual) {
+        final policy = await storage.getNetworkPolicy();
+        final allowed = await nativeBridge.isNetworkAllowed(policy);
+        if (!allowed) return;
+      }
+
+      if (_repos.isEmpty && api.hasToken) {
+        final now = DateTime.now();
+        if (_lastEmptyRepoFetchAt == null || now.difference(_lastEmptyRepoFetchAt!) >= const Duration(seconds: 60)) {
+          _lastEmptyRepoFetchAt = now;
+          try {
+            _repos = await api.listRepos();
+          } catch (_) {}
+        }
+      }
+
+      int foundCount = 0;
+      for (final entry in candidates) {
+        final file = entry.key;
+        final stat = entry.value;
+        final sig = _makeSignature(file.path, stat.size, stat.modified.millisecondsSinceEpoch);
 
         final zipName = p.basename(file.path);
         // Zero-RAM fast filter when strictRuleOnly is enabled

@@ -20,6 +20,7 @@ class AppUpdaterService extends ChangeNotifier {
 
   ReleaseInfo? availableRelease;
   String? downloadedApkPath;
+  String? _downloadedReleaseTag;
   String? statusMessage;
   Timer? _periodicCheckTimer;
   DateTime? _lastCheckAt;
@@ -118,10 +119,20 @@ class AppUpdaterService extends ChangeNotifier {
           rel.apkAsset != null &&
           AppVersion.isNewer(rel.tagName, AppVersion.version)) {
         availableRelease = rel;
-        statusMessage = 'Có phiên bản mới ${rel.tagName}';
-        notifyListeners();
-        if (autoDownloadEnabled) {
-          await downloadLatestApk(silent: silent);
+        final alreadyReady = hasReadyUpdate && _downloadedReleaseTag == rel.tagName;
+        if (alreadyReady) {
+          statusMessage = 'Bản ${rel.tagName} đã sẵn sàng cài đặt.';
+          notifyListeners();
+        } else {
+          if (_downloadedReleaseTag != rel.tagName) {
+            downloadedApkPath = null;
+            _downloadedReleaseTag = null;
+          }
+          statusMessage = 'Có phiên bản mới ${rel.tagName}';
+          notifyListeners();
+          if (autoDownloadEnabled) {
+            await downloadLatestApk(silent: silent);
+          }
         }
       } else {
         availableRelease = null;
@@ -160,6 +171,7 @@ class AppUpdaterService extends ChangeNotifier {
         },
       );
       downloadedApkPath = path;
+      _downloadedReleaseTag = availableRelease!.tagName;
       statusMessage = 'Bản ${availableRelease!.tagName} đã sẵn sàng cài đặt.';
       await nativeBridge.showUpdateReadyNotification(
         title: 'Đã tải xong bản cập nhật ${availableRelease!.tagName}',
@@ -177,7 +189,20 @@ class AppUpdaterService extends ChangeNotifier {
   }
 
   Future<bool> installDownloadedUpdate() async {
-    if (downloadedApkPath == null) return false;
-    return nativeBridge.installApk(downloadedApkPath!);
+    final p = downloadedApkPath;
+    if (p == null || !File(p).existsSync()) {
+      downloadedApkPath = null;
+      _downloadedReleaseTag = null;
+      notifyListeners();
+      if (availableRelease?.apkAsset != null && !isDownloading) {
+        await downloadLatestApk(silent: false);
+        final retryPath = downloadedApkPath;
+        if (retryPath != null && File(retryPath).existsSync()) {
+          return nativeBridge.installApk(retryPath);
+        }
+      }
+      return false;
+    }
+    return nativeBridge.installApk(p);
   }
 }

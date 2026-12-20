@@ -36,7 +36,7 @@ class _GeminiScreenState extends State<GeminiScreen> {
       }
     };
     _syncCurrentUrl();
-    _urlSyncTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+    _urlSyncTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       _syncCurrentUrl();
     });
   }

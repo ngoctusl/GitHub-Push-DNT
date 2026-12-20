@@ -66,8 +66,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     };
     _nativeBridge.onOpenTab = (tab) {
-      if (tab == 'projects' && mounted) {
+      if (!mounted) return;
+      if (tab == 'projects') {
         setState(() => _tabIndex = 0);
+      } else if (tab == 'gemini') {
+        setState(() => _tabIndex = 2);
       }
     };
     _nativeBridge.onNativeBackgroundTick = (reason) {
@@ -90,6 +93,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed && _api.hasToken) {
       if (_zipWatcher.enabled) {
         _zipWatcher.scanNow(manual: false);
+      }
+      if (_monitor.activeRunningCount > 0) {
+        _monitor.refreshAll();
       }
       _updater.checkForUpdateIfStale(const Duration(minutes: 2));
     }
@@ -115,6 +121,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _api.updateToken(savedToken);
       if (pendingTab == 'projects') {
         _tabIndex = 0;
+      } else if (pendingTab == 'gemini') {
+        _tabIndex = 2;
       }
     } else {
       _tabIndex = 3;
