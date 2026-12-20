@@ -427,27 +427,65 @@ class _BuildsScreenState extends State<BuildsScreen> {
     return '$hh:$mm • $dd/$mo';
   }
 
-  Widget _statPill(String label, int count, Color color) {
+  Widget _statPill(String label, int count, Color color, String filterKey) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final active = _filter == filterKey;
     return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
-        decoration: BoxDecoration(
-          color: color.withAlpha(22),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Column(
-          children: [
-            Text(
-              '$count',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: color),
+      child: Material(
+        color: color.withValues(alpha: active ? (isDark ? 0.24 : 0.16) : (isDark ? 0.10 : 0.07)),
+        borderRadius: BorderRadius.circular(13),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(13),
+          onTap: () => setState(() => _filter = active ? 'all' : filterKey),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(
+                color: active
+                    ? color.withValues(alpha: 0.75)
+                    : color.withValues(alpha: isDark ? 0.22 : 0.16),
+                width: active ? 1.4 : 1.0,
+              ),
             ),
-            const SizedBox(height: 1),
-            Text(
-              label,
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: color),
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              children: [
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w800,
+                    height: 1.05,
+                    color: color,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155),
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -458,6 +496,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
     return AnimatedBuilder(
       animation: widget.monitor,
       builder: (context, _) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
         final watched = widget.monitor.watchedRepos;
 
         // Build 1 entry per repo that has at least 1 workflow run
@@ -499,81 +538,113 @@ class _BuildsScreenState extends State<BuildsScreen> {
           return true;
         }).toList();
 
+        final heroAccent = runningCount > 0 ? const Color(0xFF38BDF8) : const Color(0xFF22C55E);
+
         return RefreshIndicator(
           onRefresh: () => widget.monitor.refreshAll(silentFirstLoad: false),
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
             children: [
-              // Compact summary header
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: (runningCount > 0
-                                      ? const Color(0xFF0284C7)
-                                      : const Color(0xFF15803D))
-                                  .withAlpha(28),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Icon(
-                              runningCount > 0 ? Icons.sensors : Icons.layers_outlined,
-                              size: 20,
-                              color: runningCount > 0
-                                  ? const Color(0xFF0284C7)
-                                  : const Color(0xFF15803D),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  runningCount > 0
-                                      ? 'Đang build $runningCount dự án'
-                                      : 'Đang theo dõi ${watched.length} dự án',
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                                ),
-                                Text(
-                                  'Chạm vào từng dự án để xem link tải & lịch sử phiên bản',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: Theme.of(context).colorScheme.outline,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton.filledTonal(
-                            tooltip: 'Kiểm tra ngay',
-                            onPressed: () => widget.monitor.refreshAll(silentFirstLoad: false),
-                            icon: const Icon(Icons.refresh, size: 20),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          _statPill('Đang build', runningCount, const Color(0xFF0284C7)),
-                          const SizedBox(width: 8),
-                          _statPill('Thành công', successCount, const Color(0xFF16A34A)),
-                          const SizedBox(width: 8),
-                          _statPill('Bị lỗi', failureCount, const Color(0xFFDC2626)),
-                        ],
-                      ),
-                    ],
+              // Elevated overview hero card
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isDark
+                        ? [
+                            heroAccent.withValues(alpha: 0.12),
+                            const Color(0xFF111827),
+                          ]
+                        : [
+                            heroAccent.withValues(alpha: 0.08),
+                            Colors.white,
+                          ],
                   ),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: runningCount > 0
+                        ? heroAccent.withValues(alpha: 0.35)
+                        : Theme.of(context).dividerColor,
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: heroAccent.withValues(alpha: isDark ? 0.18 : 0.14),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: heroAccent.withValues(alpha: 0.3)),
+                          ),
+                          child: Icon(
+                            runningCount > 0 ? Icons.sensors_rounded : Icons.layers_rounded,
+                            size: 21,
+                            color: heroAccent,
+                          ),
+                        ),
+                        const SizedBox(width: 11),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                runningCount > 0
+                                    ? 'Đang build $runningCount dự án'
+                                    : 'Theo dõi ${watched.length} dự án',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 15.5,
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Chạm dự án để xem lịch sử • Chạm ô số để lọc nhanh',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Material(
+                          color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: isDark ? 0.6 : 0.7),
+                          borderRadius: BorderRadius.circular(12),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => widget.monitor.refreshAll(silentFirstLoad: false),
+                            child: const SizedBox(
+                              width: 38,
+                              height: 38,
+                              child: Icon(Icons.refresh_rounded, size: 20),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        _statPill('Đang build', runningCount, const Color(0xFF38BDF8), 'running'),
+                        const SizedBox(width: 8),
+                        _statPill('Thành công', successCount, const Color(0xFF22C55E), 'success'),
+                        const SizedBox(width: 8),
+                        _statPill('Bị lỗi', failureCount, const Color(0xFFEF4444), 'failure'),
+                      ],
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 12),
 
-              // Compact filter chips
+              // Sleek pill filter bar
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -591,27 +662,39 @@ class _BuildsScreenState extends State<BuildsScreen> {
               const SizedBox(height: 12),
 
               if (filtered.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 20),
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 44, horizontal: 20),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).cardTheme.color,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: Theme.of(context).dividerColor),
+                  ),
                   child: Column(
                     children: [
-                      Icon(
-                        Icons.rocket_launch_outlined,
-                        size: 52,
-                        color: Theme.of(context).colorScheme.outline,
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.rocket_launch_rounded,
+                          size: 32,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
                       ),
                       const SizedBox(height: 12),
                       const Text(
                         'Chưa có dự án nào phù hợp bộ lọc',
-                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 5),
                       Text(
-                        'Mỗi dự án hiển thị 1 thẻ trạng thái mới nhất; bấm vào thẻ để xem chi tiết.',
+                        'Mỗi dự án hiển thị trạng thái mới nhất; chạm vào thẻ để xem lịch sử build.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          fontSize: 13,
-                          color: Theme.of(context).colorScheme.outline,
+                          fontSize: 12.5,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
                       ),
                     ],
@@ -627,12 +710,36 @@ class _BuildsScreenState extends State<BuildsScreen> {
   }
 
   Widget _filterChip(String key, String label) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final selected = _filter == key;
-    return ChoiceChip(
-      label: Text(label, style: const TextStyle(fontSize: 12.5)),
-      selected: selected,
-      visualDensity: VisualDensity.compact,
-      onSelected: (_) => setState(() => _filter = key),
+    final primary = Theme.of(context).colorScheme.primary;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(99),
+      onTap: () => setState(() => _filter = key),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7.5),
+        decoration: BoxDecoration(
+          color: selected
+              ? primary
+              : (isDark ? const Color(0xFF111827) : Colors.white),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(
+            color: selected ? primary : Theme.of(context).dividerColor,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+            color: selected
+                ? Theme.of(context).colorScheme.onPrimary
+                : Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ),
     );
   }
 
@@ -640,7 +747,6 @@ class _BuildsScreenState extends State<BuildsScreen> {
     final run = item.latestRun;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final Color accent;
-    final Color titleColor;
     final IconData statusIcon;
     final String statusLabel;
     final progressEst = run.isRunning
@@ -649,28 +755,22 @@ class _BuildsScreenState extends State<BuildsScreen> {
 
     if (run.isRunning) {
       final isQueued = run.status == 'queued';
-      accent = isQueued ? const Color(0xFF06B6D4) : const Color(0xFF3B82F6);
-      titleColor = isQueued
-          ? (isDark ? const Color(0xFF67E8F9) : const Color(0xFF0E7490))
-          : (isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8));
-      statusIcon = isQueued ? Icons.schedule_rounded : Icons.sync;
+      accent = isQueued ? const Color(0xFF06B6D4) : const Color(0xFF38BDF8);
+      statusIcon = isQueued ? Icons.schedule_rounded : Icons.sync_rounded;
       final baseLabel = isQueued ? 'Chờ build' : 'Đang build';
       statusLabel = progressEst != null
           ? '$baseLabel ${progressEst.percent}% • ${progressEst.elapsedLabel}'
           : baseLabel;
     } else if (run.isSuccess) {
       accent = const Color(0xFF22C55E);
-      titleColor = isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1);
-      statusIcon = Icons.verified_rounded;
+      statusIcon = Icons.check_circle_rounded;
       statusLabel = 'Hoàn thành';
     } else if (run.isCancelled) {
       accent = const Color(0xFFF59E0B);
-      titleColor = isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
-      statusIcon = Icons.cancel_outlined;
+      statusIcon = Icons.cancel_rounded;
       statusLabel = 'Đã hủy';
     } else {
       accent = const Color(0xFFEF4444);
-      titleColor = isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
       statusIcon = Icons.error_rounded;
       statusLabel = 'Build lỗi';
     }
@@ -682,30 +782,23 @@ class _BuildsScreenState extends State<BuildsScreen> {
     final downloadAsset = rel?.primaryDownloadAsset;
     final loadingLatestErr = widget.monitor.isLoadingReport(run.id);
 
-    final cardBg = isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC);
-    final historyBg = isDark ? const Color(0xFF0F172A) : const Color(0xFFEFF6FF);
+    final cardBg = isDark ? const Color(0xFF111827) : Colors.white;
+    final historyBg = isDark ? const Color(0xFF0B1120) : const Color(0xFFF8FAFC);
     final borderColor = run.isSuccess
-        ? (isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1))
-        : accent.withAlpha(170);
+        ? Theme.of(context).dividerColor
+        : accent.withValues(alpha: isDark ? 0.55 : 0.45);
 
     final versionText = (rel != null && rel.tagName.isNotEmpty) ? rel.tagName : '';
     final timeText = _formatTime(run.updatedAt ?? run.createdAt);
-    final metaLine = run.isRunning
-        ? statusLabel
-        : [
-            if (versionText.isNotEmpty) versionText,
-            statusLabel,
-            timeText,
-          ].join(' • ');
 
     Widget? quickAction;
     final hasGeminiLink = widget.monitor.geminiChatUrlFor(item.repoFullName) != null;
     if (run.isFailure) {
       quickAction = Material(
-        color: const Color(0xFFDC2626),
-        shape: const CircleBorder(),
+        color: const Color(0xFFEF4444),
+        borderRadius: BorderRadius.circular(11),
         child: InkWell(
-          customBorder: const CircleBorder(),
+          borderRadius: BorderRadius.circular(11),
           onTap: loadingLatestErr
               ? null
               : () => hasGeminiLink ? _sendErrorToGemini(run) : _copyErrorForAi(run),
@@ -721,7 +814,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                     )
                   : Icon(
                       hasGeminiLink ? Icons.send_rounded : Icons.content_copy_rounded,
-                      size: 17,
+                      size: 16,
                       color: Colors.white,
                     ),
             ),
@@ -732,9 +825,9 @@ class _BuildsScreenState extends State<BuildsScreen> {
       final isRerunning = _rerunningIds.contains(run.id);
       quickAction = Material(
         color: const Color(0xFFF59E0B),
-        shape: const CircleBorder(),
+        borderRadius: BorderRadius.circular(11),
         child: InkWell(
-          customBorder: const CircleBorder(),
+          borderRadius: BorderRadius.circular(11),
           onTap: isRerunning ? null : () => _rerunBuild(run),
           child: SizedBox(
             width: 34,
@@ -746,23 +839,27 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       height: 14,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0F172A)),
                     )
-                  : const Icon(Icons.replay_rounded, size: 18, color: Color(0xFF0F172A)),
+                  : const Icon(Icons.replay_rounded, size: 17, color: Color(0xFF0F172A)),
             ),
           ),
         ),
       );
     } else if (downloadAsset != null) {
       quickAction = Material(
-        color: const Color(0xFF38BDF8),
-        shape: const CircleBorder(),
+        color: Theme.of(context).colorScheme.primary.withValues(alpha: isDark ? 0.18 : 0.12),
+        borderRadius: BorderRadius.circular(11),
         child: InkWell(
-          customBorder: const CircleBorder(),
+          borderRadius: BorderRadius.circular(11),
           onTap: () => _copyDirectDownloadLink(downloadAsset),
-          child: const SizedBox(
+          child: SizedBox(
             width: 34,
             height: 34,
             child: Center(
-              child: Icon(Icons.link_rounded, size: 19, color: Color(0xFF0F172A)),
+              child: Icon(
+                Icons.link_rounded,
+                size: 18,
+                color: Theme.of(context).colorScheme.primary,
+              ),
             ),
           ),
         ),
@@ -770,12 +867,12 @@ class _BuildsScreenState extends State<BuildsScreen> {
     }
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 10),
       child: Card(
         color: cardBg,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           side: BorderSide(
             color: borderColor,
             width: run.isSuccess ? 1.0 : 1.35,
@@ -785,15 +882,25 @@ class _BuildsScreenState extends State<BuildsScreen> {
         child: Theme(
           data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
           child: ExpansionTile(
-            tilePadding: const EdgeInsets.fromLTRB(14, 6, 10, 6),
-            childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
-            leading: run.isRunning
-                ? SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2.3, color: accent),
-                  )
-                : Icon(statusIcon, color: accent, size: 25),
+            tilePadding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+            childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+            leading: Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: isDark ? 0.16 : 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Center(
+                child: run.isRunning
+                    ? SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2.3, color: accent),
+                      )
+                    : Icon(statusIcon, color: accent, size: 21),
+              ),
+            ),
             title: Row(
               children: [
                 Expanded(
@@ -803,28 +910,62 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       Text(
                         repoName,
                         style: TextStyle(
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w700,
                           fontSize: 15.5,
-                          color: titleColor,
+                          letterSpacing: -0.2,
+                          color: Theme.of(context).colorScheme.onSurface,
                         ),
                         overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 3),
-                      Text(
-                        metaLine,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: run.isRunning || run.isFailure || run.isCancelled ? FontWeight.w600 : FontWeight.w500,
-                          color: run.isRunning
-                              ? const Color(0xFF60A5FA)
-                              : (run.isFailure
-                                  ? const Color(0xFFF87171)
-                                  : (run.isCancelled
-                                      ? const Color(0xFFFBBF24)
-                                      : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569)))),
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: isDark ? 0.18 : 0.12),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              statusLabel,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: accent,
+                              ),
+                            ),
+                          ),
+                          if (!run.isRunning && versionText.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .surfaceContainerHighest
+                                    .withValues(alpha: isDark ? 0.7 : 0.65),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                versionText,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          if (!run.isRunning && timeText.isNotEmpty)
+                            Text(
+                              timeText,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ),
@@ -832,7 +973,9 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 if (quickAction != null) ...[
                   const SizedBox(width: 8),
                   Tooltip(
-                    message: run.isFailure ? (hasGeminiLink ? 'Gửi lỗi tới Gemini' : 'Copy lỗi cho AI') : (run.isCancelled ? 'Chạy lại build' : 'Copy link tải bản mới nhất'),
+                    message: run.isFailure
+                        ? (hasGeminiLink ? 'Gửi lỗi tới Gemini' : 'Copy lỗi cho AI')
+                        : (run.isCancelled ? 'Chạy lại build' : 'Copy link tải bản mới nhất'),
                     child: quickAction,
                   ),
                 ],
@@ -840,28 +983,28 @@ class _BuildsScreenState extends State<BuildsScreen> {
             ),
             subtitle: progressEst != null
                 ? Padding(
-                    padding: const EdgeInsets.only(top: 7),
+                    padding: const EdgeInsets.only(top: 9),
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(99),
                       child: LinearProgressIndicator(
                         value: progressEst.percent / 100.0,
-                        minHeight: 4.5,
-                        backgroundColor: accent.withAlpha(45),
+                        minHeight: 5.5,
+                        backgroundColor: accent.withValues(alpha: 0.18),
                         valueColor: AlwaysStoppedAnimation<Color>(accent),
                       ),
                     ),
                   )
                 : null,
             children: [
-              // Distinct recessed history area so header surface & build history separate cleanly
+              // Clean recessed history panel
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
                 decoration: BoxDecoration(
                   color: historyBg,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(14),
                   border: Border.all(
-                    color: isDark ? const Color(0xFF263348) : const Color(0xFFCBD5E1),
+                    color: Theme.of(context).dividerColor.withValues(alpha: 0.85),
                   ),
                 ),
                 child: Column(
@@ -870,30 +1013,63 @@ class _BuildsScreenState extends State<BuildsScreen> {
                     Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            isRenamed
-                                ? 'Lịch sử build (${item.recentRuns.length}) • $originalRepoName'
-                                : 'Lịch sử build (${item.recentRuns.length})',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569),
-                            ),
-                            overflow: TextOverflow.ellipsis,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Lịch sử build (${item.recentRuns.length})',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Theme.of(context).colorScheme.onSurface,
+                                ),
+                              ),
+                              if (isRenamed)
+                                Text(
+                                  originalRepoName,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                            ],
                           ),
                         ),
-                        TextButton.icon(
-                          onPressed: () => _editDisplayName(item.repoFullName),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        const SizedBox(width: 8),
+                        Material(
+                          color: Theme.of(context).colorScheme.primary.withValues(alpha: isDark ? 0.16 : 0.10),
+                          borderRadius: BorderRadius.circular(99),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(99),
+                            onTap: () => _editDisplayName(item.repoFullName),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    hasGeminiLink ? Icons.auto_awesome_rounded : Icons.tune_rounded,
+                                    size: 13.5,
+                                    color: Theme.of(context).colorScheme.primary,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    hasGeminiLink ? 'Cấu hình • Gemini' : 'Cấu hình',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Theme.of(context).colorScheme.primary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                          icon: const Icon(Icons.edit_outlined, size: 14),
-                          label: Text(hasGeminiLink ? 'Cấu hình • Gemini' : 'Đổi tên / Gemini', style: const TextStyle(fontSize: 12)),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 8),
                     for (final r in item.recentRuns)
                       _buildRecentRunItem(r, isLatest: r.id == item.latestRun.id),
                   ],
@@ -907,221 +1083,244 @@ class _BuildsScreenState extends State<BuildsScreen> {
   }
 
   Widget _buildRecentRunItem(WorkflowRunInfo r, {required bool isLatest}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final Color c;
     final IconData icon;
     if (r.isRunning) {
-      c = const Color(0xFF0284C7);
-      icon = Icons.sync;
+      c = const Color(0xFF38BDF8);
+      icon = Icons.sync_rounded;
     } else if (r.isSuccess) {
-      c = const Color(0xFF16A34A);
-      icon = Icons.check_circle_outline;
+      c = const Color(0xFF22C55E);
+      icon = Icons.check_circle_outline_rounded;
     } else if (r.isCancelled) {
       c = const Color(0xFFF59E0B);
       icon = Icons.cancel_outlined;
     } else {
-      c = const Color(0xFFDC2626);
-      icon = Icons.error_outline;
+      c = const Color(0xFFEF4444);
+      icon = Icons.error_outline_rounded;
     }
     final loadingLog = widget.monitor.isLoadingReport(r.id);
+    final highlight = ((r.isFailure || r.isCancelled) && isLatest) || r.isRunning;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(55),
-        borderRadius: BorderRadius.circular(10),
+        color: isDark ? const Color(0xFF131C2E) : Colors.white,
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: ((r.isFailure || r.isCancelled) && isLatest) || r.isRunning
-              ? c.withAlpha(110)
-              : Theme.of(context).colorScheme.outlineVariant.withAlpha(90),
+          color: highlight ? c.withValues(alpha: 0.5) : Theme.of(context).dividerColor,
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              if (r.isRunning)
-                SizedBox(
-                  width: 15,
-                  height: 15,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: c),
-                )
-              else
-                Icon(icon, size: 17, color: c),
-              const SizedBox(width: 6),
-              Text(
-                '#${r.runNumber}',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 12.5,
-                  color: r.isSuccess
-                      ? Theme.of(context).colorScheme.onSurfaceVariant
-                      : c,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  r.commitMessage.split('\n').first,
-                  style: const TextStyle(fontSize: 12.5),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                _formatTime(r.updatedAt ?? r.createdAt),
-                style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.outline),
-              ),
-              if (r.isSuccess && !isLatest) ...[
-                const SizedBox(width: 4),
-                SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Copy link tải bản này',
-                    onPressed: _copyingOldLinkIds.contains(r.id) ? null : () => _copyOldRunDownloadLink(r),
-                    icon: _copyingOldLinkIds.contains(r.id)
-                        ? const SizedBox(
-                            width: 13,
-                            height: 13,
-                            child: CircularProgressIndicator(strokeWidth: 1.8),
-                          )
-                        : const Icon(Icons.link_rounded, size: 17, color: Color(0xFF38BDF8)),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          if (r.isRunning) ...[
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () => _cancelRunning(r),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  visualDensity: VisualDensity.compact,
-                ),
-                icon: const Icon(Icons.stop_circle_outlined, size: 16),
-                label: const Text('Hủy build', style: TextStyle(fontSize: 12.5)),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              width: 3.5,
+              decoration: BoxDecoration(
+                color: c.withValues(alpha: highlight ? 0.95 : 0.45),
+                borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
               ),
             ),
-          ],
-          if (r.isCancelled && isLatest) ...[
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: _rerunningIds.contains(r.id) ? null : () => _rerunBuild(r),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  visualDensity: VisualDensity.compact,
-                ),
-                icon: _rerunningIds.contains(r.id)
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.replay_rounded, size: 15),
-                label: Text(
-                  _rerunningIds.contains(r.id) ? 'Đang chạy lại...' : 'Chạy lại (Re-run)',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
-            ),
-          ],
-          if (r.isFailure && isLatest) ...[
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: FilledButton.icon(
-                    onPressed: loadingLog ? null : () => _copyErrorForAi(r),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFDC2626),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    icon: loadingLog
-                        ? const SizedBox(
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        if (r.isRunning)
+                          SizedBox(
                             width: 14,
                             height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            child: CircularProgressIndicator(strokeWidth: 2, color: c),
                           )
-                        : const Icon(Icons.content_copy, size: 15),
-                    label: Text(
-                      loadingLog ? 'Đang lấy...' : 'Copy lỗi cho AI',
-                      style: const TextStyle(fontSize: 12),
-                      overflow: TextOverflow.ellipsis,
+                        else
+                          Icon(icon, size: 16, color: c),
+                        const SizedBox(width: 6),
+                        Text(
+                          '#${r.runNumber}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12.5,
+                            color: r.isSuccess
+                                ? Theme.of(context).colorScheme.onSurfaceVariant
+                                : c,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            r.commitMessage.split('\n').first,
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          _formatTime(r.updatedAt ?? r.createdAt),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        if (r.isSuccess && !isLatest) ...[
+                          const SizedBox(width: 4),
+                          SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: IconButton(
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Copy link tải bản này',
+                              onPressed: _copyingOldLinkIds.contains(r.id)
+                                  ? null
+                                  : () => _copyOldRunDownloadLink(r),
+                              icon: _copyingOldLinkIds.contains(r.id)
+                                  ? const SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(strokeWidth: 1.8),
+                                    )
+                                  : const Icon(Icons.link_rounded, size: 17, color: Color(0xFF38BDF8)),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                  ),
+                    if (r.isRunning) ...[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () => _cancelRunning(r),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 7),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: const Icon(Icons.stop_circle_outlined, size: 15),
+                          label: const Text('Hủy build', style: TextStyle(fontSize: 12)),
+                        ),
+                      ),
+                    ],
+                    if (r.isCancelled && isLatest) ...[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _rerunningIds.contains(r.id) ? null : () => _rerunBuild(r),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 7),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: _rerunningIds.contains(r.id)
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.replay_rounded, size: 15),
+                          label: Text(
+                            _rerunningIds.contains(r.id) ? 'Đang chạy lại...' : 'Chạy lại (Re-run)',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (r.isFailure && isLatest) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: FilledButton.icon(
+                              onPressed: loadingLog ? null : () => _copyErrorForAi(r),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFFEF4444),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              icon: loadingLog
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                    )
+                                  : const Icon(Icons.content_copy_rounded, size: 15),
+                              label: Text(
+                                loadingLog ? 'Đang lấy...' : 'Copy lỗi cho AI',
+                                style: const TextStyle(fontSize: 12),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            flex: 2,
+                            child: OutlinedButton.icon(
+                              onPressed: loadingLog ? null : () => _viewErrorDetail(r),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              icon: const Icon(Icons.terminal_rounded, size: 15),
+                              label: const Text('Chi tiết', style: TextStyle(fontSize: 12)),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.tonalIcon(
+                              onPressed: loadingLog ? null : () => _sendErrorToGemini(r),
+                              style: FilledButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              icon: const Icon(Icons.auto_awesome_rounded, size: 15),
+                              label: const Text(
+                                'Gửi tới Gemini',
+                                style: TextStyle(fontSize: 12),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _rerunningIds.contains(r.id) ? null : () => _rerunBuild(r),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              icon: _rerunningIds.contains(r.id)
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.replay_rounded, size: 15),
+                              label: Text(
+                                _rerunningIds.contains(r.id) ? 'Đang chạy lại...' : 'Chạy lại',
+                                style: const TextStyle(fontSize: 12),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(width: 6),
-                Expanded(
-                  flex: 2,
-                  child: OutlinedButton.icon(
-                    onPressed: loadingLog ? null : () => _viewErrorDetail(r),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    icon: const Icon(Icons.terminal, size: 15),
-                    label: const Text('Chi tiết', style: TextStyle(fontSize: 12)),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton.tonalIcon(
-                    onPressed: loadingLog ? null : () => _sendErrorToGemini(r),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    icon: const Icon(Icons.auto_awesome_rounded, size: 15),
-                    label: const Text(
-                      'Gửi tới Gemini',
-                      style: TextStyle(fontSize: 12),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _rerunningIds.contains(r.id) ? null : () => _rerunBuild(r),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    icon: _rerunningIds.contains(r.id)
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.replay, size: 15),
-                    label: Text(
-                      _rerunningIds.contains(r.id) ? 'Đang chạy lại...' : 'Chạy lại',
-                      style: const TextStyle(fontSize: 12),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
           ],
-        ],
+        ),
       ),
     );
   }

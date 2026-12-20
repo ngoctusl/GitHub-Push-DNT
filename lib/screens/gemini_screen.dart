@@ -139,7 +139,7 @@ class _GeminiScreenState extends State<GeminiScreen> {
                     height: 4,
                     margin: const EdgeInsets.only(bottom: 12),
                     decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1),
+                      color: isDark ? const Color(0xFF1F2D45) : const Color(0xFFE2E8F0),
                       borderRadius: BorderRadius.circular(99),
                     ),
                   ),
@@ -153,7 +153,7 @@ class _GeminiScreenState extends State<GeminiScreen> {
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+                    color: isDark ? const Color(0xFF111827) : Colors.white,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
@@ -284,12 +284,12 @@ class _GeminiScreenState extends State<GeminiScreen> {
     return InkWell(
       onTap: () => setState(() => _toolbarExpanded = true),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+          color: isDark ? const Color(0xFF111827) : Colors.white,
           border: Border(
             bottom: BorderSide(
-              color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1),
+              color: isDark ? const Color(0xFF1F2D45) : const Color(0xFFE2E8F0),
             ),
           ),
         ),
@@ -397,10 +397,10 @@ class _GeminiScreenState extends State<GeminiScreen> {
                   : Container(
                       padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
                       decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+                        color: isDark ? const Color(0xFF111827) : Colors.white,
                         border: Border(
                           bottom: BorderSide(
-                            color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1),
+                            color: isDark ? const Color(0xFF1F2D45) : const Color(0xFFE2E8F0),
                           ),
                         ),
                       ),

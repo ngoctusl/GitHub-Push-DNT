@@ -423,50 +423,93 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     ];
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hairline = Theme.of(context).dividerColor;
+
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 60,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Container(height: 1, color: hairline.withValues(alpha: 0.7)),
+        ),
         title: Row(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Image.asset(
-                'assets/icon.png',
-                width: 36,
-                height: 36,
-                fit: BoxFit.cover,
+            Container(
+              padding: const EdgeInsets.all(1.5),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.35),
+                ),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.asset(
+                  'assets/icon.png',
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.cover,
+                ),
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 11),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
                     AppVersion.displayName,
-                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold, height: 1.15),
+                    style: TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.2,
+                      height: 1.15,
+                    ),
                   ),
                   if (_currentUser != null)
-                    Text(
-                      '@${_currentUser!.login}',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: Theme.of(context).colorScheme.outline,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFF22C55E),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            '@${_currentUser!.login}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                 ],
               ),
             ),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary.withAlpha(24),
-                borderRadius: BorderRadius.circular(20),
+                color: Theme.of(context).colorScheme.primary.withValues(alpha: isDark ? 0.16 : 0.10),
+                borderRadius: BorderRadius.circular(99),
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.35),
+                ),
               ),
               child: Text(
                 'v${AppVersion.version}',
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
+                  letterSpacing: 0.2,
                   color: Theme.of(context).colorScheme.primary,
                 ),
               ),
@@ -476,53 +519,69 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       body: Column(
         children: [
-          // Clean URL-free app update banner
+          // Clean rounded app update banner
           AnimatedBuilder(
             animation: _updater,
             builder: (context, _) {
               if (!_updater.hasReadyUpdate) return const SizedBox.shrink();
-              return Material(
-                color: const Color(0xFF15803D).withAlpha(28),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.system_update, color: Color(0xFF15803D)),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Đã tải xong bản ${_updater.availableRelease?.tagName ?? 'mới'} — sẵn sàng cài đặt!',
-                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                        ),
-                      ),
-                      FilledButton(
-                        onPressed: () async {
-                          if (_monitor.activeRunningCount > 0) {
-                            final ok = await showDialog<bool>(
-                              context: context,
-                              builder: (ctx) => AlertDialog(
-                                title: const Text('Đang có tiến độ build chạy'),
-                                content: Text(
-                                  'Hiện đang có ${_monitor.activeRunningCount} dự án đang build. Cài bản cập nhật ứng dụng sẽ tạm khởi động lại app (GitHub Actions vẫn chạy bình thường trên máy chủ).\n\nBạn muốn cài ngay hay đợi?',
-                                ),
-                                actions: [
-                                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Để sau')),
-                                  FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Cài ngay')),
-                                ],
-                              ),
-                            );
-                            if (ok != true) return;
-                          }
-                          _updater.installDownloadedUpdate();
-                        },
-                        style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFF15803D),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                        ),
-                        child: const Text('Cập nhật'),
-                      ),
-                    ],
+              return Container(
+                margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF16A34A).withValues(alpha: isDark ? 0.16 : 0.10),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: const Color(0xFF22C55E).withValues(alpha: 0.45),
                   ),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF22C55E).withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Icons.system_update_rounded, color: Color(0xFF22C55E), size: 19),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Đã tải bản ${_updater.availableRelease?.tagName ?? 'mới'} — sẵn sàng cài đặt!',
+                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () async {
+                        if (_monitor.activeRunningCount > 0) {
+                          final ok = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('Đang có tiến độ build chạy'),
+                              content: Text(
+                                'Hiện đang có ${_monitor.activeRunningCount} dự án đang build. Cài bản cập nhật ứng dụng sẽ tạm khởi động lại app (GitHub Actions vẫn chạy bình thường trên máy chủ).\n\nBạn muốn cài ngay hay đợi?',
+                              ),
+                              actions: [
+                                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Để sau')),
+                                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Cài ngay')),
+                              ],
+                            ),
+                          );
+                          if (ok != true) return;
+                        }
+                        _updater.installDownloadedUpdate();
+                      },
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF16A34A),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('Cập nhật', style: TextStyle(fontSize: 12.5)),
+                    ),
+                  ],
                 ),
               );
             },
@@ -536,75 +595,93 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               final item = _zipWatcher.pendingUpdates.first;
               final verLabel = item.detectedVersion != null ? ' v${item.detectedVersion}' : '';
               final bannerColor = item.isNewProject
-                  ? const Color(0xFF1D4ED8)
-                  : (item.isHighConfidence ? const Color(0xFF15803D) : const Color(0xFFD97706));
+                  ? const Color(0xFF3B82F6)
+                  : (item.isHighConfidence ? const Color(0xFF22C55E) : const Color(0xFFF59E0B));
 
-              return Material(
-                color: bannerColor.withAlpha(24),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
+              return Container(
+                margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: bannerColor.withValues(alpha: isDark ? 0.14 : 0.09),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: bannerColor.withValues(alpha: 0.45)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: bannerColor.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Icon(
                             item.isNewProject
-                                ? Icons.create_new_folder
+                                ? Icons.create_new_folder_rounded
                                 : (item.isHighConfidence
-                                    ? Icons.verified
+                                    ? Icons.verified_rounded
                                     : Icons.warning_amber_rounded),
                             color: bannerColor,
-                            size: 20,
+                            size: 18,
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              item.isNewProject
-                                  ? 'Dự án mới: ${item.suggestedRepoName}$verLabel (${item.changedCount} tệp)'
-                                  : 'Bản mới: ${item.matchedRepo!.name}$verLabel (${item.changedCount} tệp thay đổi)',
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        item.matchReason,
-                        style: TextStyle(fontSize: 11, color: bannerColor, fontWeight: FontWeight.w500),
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: FilledButton(
-                              onPressed: item.isPushing
-                                  ? null
-                                  : () => item.isNewProject
-                                      ? _handleCreateRepoAndPush(item)
-                                      : _handleConfirmPushPending(item),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: bannerColor,
-                                padding: const EdgeInsets.symmetric(vertical: 8),
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.isNewProject
+                                    ? 'Dự án mới: ${item.suggestedRepoName}$verLabel (${item.changedCount} tệp)'
+                                    : 'Bản mới: ${item.matchedRepo!.name}$verLabel (${item.changedCount} tệp)',
+                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                               ),
-                              child: Text(
-                                item.isPushing
-                                    ? 'Đang đẩy...'
-                                    : (item.isNewProject ? 'Tạo Repo & Đẩy lên' : 'Đẩy lên ngay'),
+                              const SizedBox(height: 1),
+                              Text(
+                                item.matchReason,
+                                style: TextStyle(fontSize: 11, color: bannerColor, fontWeight: FontWeight.w500),
                               ),
-                            ),
+                            ],
                           ),
-                          const SizedBox(width: 8),
-                          OutlinedButton(
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 9),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton(
                             onPressed: item.isPushing
                                 ? null
-                                : () => _zipWatcher.dismissPendingUpdate(item),
-                            child: const Text('Bỏ qua'),
+                                : () => item.isNewProject
+                                    ? _handleCreateRepoAndPush(item)
+                                    : _handleConfirmPushPending(item),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: bannerColor,
+                              foregroundColor: item.isNewProject || item.isHighConfidence
+                                  ? Colors.white
+                                  : const Color(0xFF0F172A),
+                              padding: const EdgeInsets.symmetric(vertical: 9),
+                            ),
+                            child: Text(
+                              item.isPushing
+                                  ? 'Đang đẩy...'
+                                  : (item.isNewProject ? 'Tạo Repo & Đẩy lên' : 'Đẩy lên ngay'),
+                            ),
                           ),
-                        ],
-                      ),
-                    ],
-                  ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          onPressed: item.isPushing
+                              ? null
+                              : () => _zipWatcher.dismissPendingUpdate(item),
+                          child: const Text('Bỏ qua'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               );
             },
@@ -622,39 +699,48 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         animation: _monitor,
         builder: (context, _) {
           final running = _monitor.activeRunningCount;
-          return NavigationBar(
-            selectedIndex: _tabIndex,
-            onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-            destinations: [
-              NavigationDestination(
-                icon: Badge(
-                  isLabelVisible: running > 0,
-                  label: Text('$running'),
-                  child: const Icon(Icons.rocket_launch_outlined),
+          return Container(
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: hairline.withValues(alpha: 0.75), width: 1)),
+            ),
+            child: NavigationBar(
+              selectedIndex: _tabIndex,
+              onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+              destinations: [
+                NavigationDestination(
+                  icon: Badge(
+                    isLabelVisible: running > 0,
+                    backgroundColor: const Color(0xFF0284C7),
+                    textColor: Colors.white,
+                    label: Text('$running'),
+                    child: const Icon(Icons.rocket_launch_outlined),
+                  ),
+                  selectedIcon: Badge(
+                    isLabelVisible: running > 0,
+                    backgroundColor: const Color(0xFF0284C7),
+                    textColor: Colors.white,
+                    label: Text('$running'),
+                    child: const Icon(Icons.rocket_launch_rounded),
+                  ),
+                  label: 'Dự án',
                 ),
-                selectedIcon: Badge(
-                  isLabelVisible: running > 0,
-                  label: Text('$running'),
-                  child: const Icon(Icons.rocket_launch),
+                const NavigationDestination(
+                  icon: Icon(Icons.cloud_upload_outlined),
+                  selectedIcon: Icon(Icons.cloud_upload_rounded),
+                  label: 'Đẩy lên',
                 ),
-                label: 'Dự án',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.cloud_upload_outlined),
-                selectedIcon: Icon(Icons.cloud_upload),
-                label: 'Đẩy lên',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.auto_awesome_outlined),
-                selectedIcon: Icon(Icons.auto_awesome),
-                label: 'Gemini',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.settings_outlined),
-                selectedIcon: Icon(Icons.settings),
-                label: 'Cài đặt',
-              ),
-            ],
+                const NavigationDestination(
+                  icon: Icon(Icons.auto_awesome_outlined),
+                  selectedIcon: Icon(Icons.auto_awesome_rounded),
+                  label: 'Gemini',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings_rounded),
+                  label: 'Cài đặt',
+                ),
+              ],
+            ),
           );
         },
       ),

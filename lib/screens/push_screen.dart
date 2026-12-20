@@ -754,11 +754,6 @@ class _PushScreenState extends State<PushScreen> {
       children: [
         // Repo & Branch selector card with direct "+ Tạo dự án mới" button
         Card(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: Theme.of(context).dividerColor),
-          ),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
@@ -766,12 +761,23 @@ class _PushScreenState extends State<PushScreen> {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.folder_special_outlined, size: 20),
-                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.folder_special_rounded,
+                        size: 18,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
                     const Expanded(
                       child: Text(
                         'Kho lưu trữ đích',
-                        style: TextStyle(fontWeight: FontWeight.w600),
+                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                       ),
                     ),
                     TextButton.icon(
@@ -803,8 +809,9 @@ class _PushScreenState extends State<PushScreen> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(110),
+                      borderRadius: BorderRadius.circular(12),
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                      border: Border.all(color: Theme.of(context).dividerColor),
                     ),
                     child: Row(
                       children: [

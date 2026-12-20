@@ -633,14 +633,21 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Row(
+                    Row(
                       children: [
-                        Icon(Icons.radar, color: Color(0xFF1D4ED8)),
-                        SizedBox(width: 8),
-                        Expanded(
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF38BDF8).withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.radar_rounded, size: 20, color: Color(0xFF38BDF8)),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
                           child: Text(
                             'Tự phát hiện, Đẩy & Dọn file ZIP',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                           ),
                         ),
                       ],
