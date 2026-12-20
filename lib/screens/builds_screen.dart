@@ -1170,6 +1170,33 @@ class _BuildsScreenState extends State<BuildsScreen> {
                             ),
                           ),
                         ],
+                        if (r.isFailure && !isLatest) ...[
+                          const SizedBox(width: 4),
+                          SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: IconButton(
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Copy lỗi bản này cho AI',
+                              onPressed: loadingLog ? null : () => _copyErrorForAi(r),
+                              icon: loadingLog
+                                  ? const SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.8,
+                                        color: Color(0xFFEF4444),
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.content_copy_rounded,
+                                      size: 16,
+                                      color: Color(0xFFEF4444),
+                                    ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                     if (r.isRunning) ...[
