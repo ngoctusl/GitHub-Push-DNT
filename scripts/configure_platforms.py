@@ -970,8 +970,32 @@ class BuildMonitorService : Service() {
                 continue
             }
 
-            val ghStatus = json.optString("status", "")
-            val conclusion = json.optString("conclusion", "")
+            var ghStatus = json.optString("status", "")
+            var conclusion = json.optString("conclusion", "")
+
+            // Skip waiting on post-job Gradle/Pub cache saving once the new Release is already published!
+            if (ghStatus != "completed") {
+                val elapsedCheck = ((nowMs - startedAtMs) / 1000L).coerceAtLeast(0L)
+                if (elapsedCheck >= 45L) {
+                    val (relCodeEarly, relJsonEarly) = githubGetJson("https://api.github.com/repos/$repoFullName/releases/latest", token)
+                    if (relCodeEarly in 200..299 && relJsonEarly != null) {
+                        val pubIso = relJsonEarly.optString("published_at", "")
+                        val pubMs = try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && pubIso.isNotEmpty()) {
+                                java.time.Instant.parse(pubIso).toEpochMilli()
+                            } else 0L
+                        } catch (_: Exception) { 0L }
+                        val tagEarly = relJsonEarly.optString("tag_name", "").trim()
+                        val targetPart = transition.split("→").lastOrNull()?.trim() ?: ""
+                        val tagMatches = tagEarly.isNotEmpty() && targetPart.isNotEmpty() &&
+                            tagEarly.removePrefix("v").equals(targetPart.removePrefix("v"), ignoreCase = true)
+                        if ((pubMs > startedAtMs) || tagMatches) {
+                            ghStatus = "completed"
+                            conclusion = "success"
+                        }
+                    }
+                }
+            }
 
             if (ghStatus == "completed") {
                 if (conclusion == "success") {

@@ -145,6 +145,22 @@ class WorkflowRunInfo {
 
   String get shortSha => headSha.length >= 7 ? headSha.substring(0, 7) : headSha;
 
+  WorkflowRunInfo copyWithStatus(String newStatus, String newConclusion) {
+    return WorkflowRunInfo(
+      id: id,
+      repoFullName: repoFullName,
+      name: name,
+      headBranch: headBranch,
+      headSha: headSha,
+      commitMessage: commitMessage,
+      status: newStatus,
+      conclusion: newConclusion,
+      createdAt: createdAt,
+      updatedAt: DateTime.now(),
+      runNumber: runNumber,
+    );
+  }
+
   factory WorkflowRunInfo.fromJson(Map<String, dynamic> json, String repoFullName) {
     final headCommit = json['head_commit'] is Map<String, dynamic>
         ? json['head_commit'] as Map<String, dynamic>

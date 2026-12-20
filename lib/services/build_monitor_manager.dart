@@ -541,7 +541,36 @@ class BuildMonitorManager extends ChangeNotifier {
 
       final sorted = List<WorkflowRunInfo>.from(runs)
         ..sort((a, b) => b.runNumber.compareTo(a.runNumber));
-      final latest = sorted.first;
+      var latest = sorted.first;
+
+      // If GitHub Actions already published the Release APK and is only running post-job cache saving,
+      // mark the run completed immediately so the user doesn't wait on cache-save %.
+      if (latest.isRunning) {
+        final startedAt = latest.createdAt ?? latest.updatedAt;
+        final elapsedSec = startedAt != null
+            ? DateTime.now().difference(startedAt).inSeconds
+            : 0;
+        if (elapsedSec >= 45) {
+          final liveRel = await api.getLatestRelease(owner, repo);
+          if (liveRel != null) {
+            final targetHint = _extractVersionHint(latest.commitMessage) ?? '';
+            final normTag = liveRel.tagName.trim().toLowerCase().replaceFirst(RegExp(r'^v'), '');
+            final normTarget = targetHint.trim().toLowerCase().replaceFirst(RegExp(r'^v'), '');
+            final versionMatches = normTarget.isNotEmpty &&
+                normTag.isNotEmpty &&
+                (normTag == normTarget || normTag.startsWith('$normTarget+') || normTarget.startsWith('$normTag+'));
+            final publishedAfterStart = liveRel.publishedAt != null &&
+                startedAt != null &&
+                liveRel.publishedAt!.isAfter(startedAt);
+            if (publishedAfterStart || (versionMatches && liveRel.tagName != prevVer)) {
+              _latestReleaseByRepo[fullName] = liveRel;
+              latest = latest.copyWithStatus('completed', 'success');
+              sorted[0] = latest;
+            }
+          }
+        }
+      }
+
       _runsByRepo[fullName] = sorted;
 
       final stateBucket = latest.isRunning
