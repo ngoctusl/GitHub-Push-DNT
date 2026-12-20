@@ -247,6 +247,16 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
+  Future<List<String>> getGeminiPageZips() async {
+    try {
+      final list = await _channel.invokeMethod<List<dynamic>>('geminiGetPageZips');
+      if (list == null) return const <String>[];
+      return list.map((e) => e.toString()).where((e) => e.trim().isNotEmpty).toList();
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
   Future<bool> sendErrorToGeminiTab({
     required String url,
     required String prompt,

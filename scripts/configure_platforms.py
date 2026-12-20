@@ -1441,6 +1441,9 @@ class MainActivity : FlutterActivity() {
                 "geminiGetDebugLogs" -> {
                     result.success(GeminiPlatformView.getLogs())
                 }
+                "geminiGetPageZips" -> {
+                    result.success(GeminiPlatformView.getPageZips())
+                }
                 "geminiClearDebugLogs" -> {
                     GeminiPlatformView.clearLogs()
                     result.success(true)
@@ -2573,6 +2576,19 @@ class GeminiPlatformView(
         fun clearLogs() {
             synchronized(logLock) { debugLogs.clear() }
         }
+
+        private val pageZipLock = Any()
+        private var lastPageZips: List<String> = emptyList()
+
+        fun setPageZips(items: List<String>) {
+            synchronized(pageZipLock) {
+                lastPageZips = items.distinct().take(30)
+            }
+        }
+
+        fun getPageZips(): List<String> {
+            return synchronized(pageZipLock) { lastPageZips.toList() }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -2626,6 +2642,7 @@ class GeminiPlatformView(
                 reportUrl(url)
                 val u = (url ?: "").lowercase()
                 addLog("PAGE_HISTORY autoDl=$alwaysAutoDownloadZip url=${(url ?: "").take(120)}")
+                setPageZips(emptyList())
                 if (alwaysAutoDownloadZip && u.contains("gemini.google.com")) {
                     mainHandler.postDelayed({
                         if (alwaysAutoDownloadZip) injectAlwaysAutoDownloadWatcher(true)
@@ -2662,7 +2679,8 @@ class GeminiPlatformView(
                         Toast.makeText(context, "Đã tải tệp ZIP từ Gemini vào Download/", Toast.LENGTH_LONG).show()
                     }
                 },
-                onLog = { m -> addLog(m) }
+                onLog = { m -> addLog(m) },
+                onPageZips = { items -> setPageZips(items) }
             ),
             "DntZipBlobBridge"
         )
@@ -2860,6 +2878,7 @@ class GeminiPlatformView(
             "function snapshotExisting(){",
             "  const list = collectZipLinks();",
             "  list.forEach(function(el){ seenKeys.add(keyOf(el)); });",
+            "  try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.reportPageZips) { const lbls = list.map(function(el){ return ((el.innerText || el.textContent) || 'ZIP').replace(/\\s+/g, ' ').trim().slice(0, 80); }); window.DntZipBlobBridge.reportPageZips(JSON.stringify(lbls)); } } catch(e){}",
             "  dlog('JS_SNAPSHOT count=' + list.length + ' url=' + location.href.slice(0,70)); if (list.length > 0) hydrated = true;",
             "}",
             "snapshotExisting();",
@@ -2875,7 +2894,7 @@ class GeminiPlatformView(
             "  }",
             "  if (!hydrated) return;",
             "  const links = collectZipLinks();",
-            "  if (window.__dntLastScanCount !== links.length) { window.__dntLastScanCount = links.length; dlog('JS_SCAN count=' + links.length + ' seen=' + seenKeys.size); }",
+            "  if (window.__dntLastScanCount !== links.length) { window.__dntLastScanCount = links.length; dlog('JS_SCAN count=' + links.length + ' seen=' + seenKeys.size); try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.reportPageZips) { const lbls = links.map(function(el){ return ((el.innerText || el.textContent) || 'ZIP').replace(/\\s+/g, ' ').trim().slice(0, 80); }); window.DntZipBlobBridge.reportPageZips(JSON.stringify(lbls)); } } catch(e){} }",
             "  for (let i = 0; i < links.length; i++) {",
             "    const el = links[i];",
             "    const k = keyOf(el);",
@@ -3169,11 +3188,25 @@ object GeminiBackgroundWorker {
     class DntZipBlobBridge(
         private val context: Context,
         private val onSaved: (() -> Unit)? = null,
-        private val onLog: ((String) -> Unit)? = null
+        private val onLog: ((String) -> Unit)? = null,
+        private val onPageZips: ((List<String>) -> Unit)? = null
     ) {
         @JavascriptInterface
         fun log(msg: String) {
             try { onLog?.invoke(msg) } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun reportPageZips(labelsJson: String) {
+            try {
+                val arr = JSONArray(labelsJson)
+                val out = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotEmpty()) out.add(s)
+                }
+                onPageZips?.invoke(out)
+            } catch (_: Exception) {}
         }
 
         @JavascriptInterface
@@ -3277,28 +3310,43 @@ object GeminiBackgroundWorker {
         if (now - lastBgZipCheckMs < BG_ZIP_INTERVAL_MS) return
         val targets = loadWatchTargets(context)
         if (targets.isEmpty()) return
-        val idx = bgZipRoundRobinIdx % targets.size
-        bgZipRoundRobinIdx = (idx + 1) % targets.size
-        val (repo, chatUrl) = targets[idx]
+        lastBgZipCheckMs = now
+        bgZipRoundRobinIdx = 0
+        runNextInSweep(context.applicationContext, targets)
+    }
 
-        // Skip if foreground Gemini tab is already open on this exact chat
-        val liveUrl = (GeminiPlatformView.activeInstance?.currentUrl() ?: "").trim()
-        val normLive = liveUrl.substringBefore("#").substringBefore("?").trimEnd('/').lowercase()
-        val normTarget = chatUrl.substringBefore("#").substringBefore("?").trimEnd('/').lowercase()
-        if (normLive.isNotEmpty() && normLive == normTarget && GeminiPlatformView.activeInstance != null) {
-            lastBgZipCheckMs = now
+    private fun runNextInSweep(context: Context, targets: List<Pair<String, String>>) {
+        while (bgZipRoundRobinIdx < targets.size) {
+            val (repo, chatUrl) = targets[bgZipRoundRobinIdx]
+            bgZipRoundRobinIdx++
+
+            // Skip if foreground Gemini tab is already open on this exact chat
+            val liveUrl = (GeminiPlatformView.activeInstance?.currentUrl() ?: "").trim()
+            val normLive = liveUrl.substringBefore("#").substringBefore("?").trimEnd('/').lowercase()
+            val normTarget = chatUrl.substringBefore("#").substringBefore("?").trimEnd('/').lowercase()
+            if (normLive.isNotEmpty() && normLive == normTarget && GeminiPlatformView.activeInstance != null) {
+                continue
+            }
+
+            checkChatForNewZipHeadless(context, repo, chatUrl) {
+                mainHandler.postDelayed({ runNextInSweep(context, targets) }, 1200L)
+            }
             return
         }
-
-        lastBgZipCheckMs = now
-        checkChatForNewZipHeadless(context.applicationContext, repo, chatUrl)
+        lastBgZipCheckMs = System.currentTimeMillis()
+        GeminiPlatformView.addLog("BG_SWEEP_DONE total=${targets.size}")
     }
 
     private fun seenPrefKey(repo: String): String =
         "seen_zips_${repo.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun checkChatForNewZipHeadless(context: Context, repo: String, chatUrl: String) {
+    fun checkChatForNewZipHeadless(
+        context: Context,
+        repo: String,
+        chatUrl: String,
+        onDone: (() -> Unit)? = null
+    ) {
         if (isBgZipChecking) return
         isBgZipChecking = true
         GeminiPlatformView.addLog("BG_SCAN start repo=$repo url=${chatUrl.take(80)}")
@@ -3314,6 +3362,7 @@ object GeminiBackgroundWorker {
                     bgZipWebView?.destroy()
                 } catch (_: Exception) {}
                 bgZipWebView = null
+                try { onDone?.invoke() } catch (_: Exception) {}
             }
 
             // Hard safety timeout so headless WebView never leaks memory
