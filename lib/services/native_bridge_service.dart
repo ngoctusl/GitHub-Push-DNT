@@ -225,6 +225,20 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
+  Future<String> getGeminiDebugLogs() async {
+    try {
+      return (await _channel.invokeMethod<String>('geminiGetDebugLogs')) ?? '';
+    } catch (e) {
+      return 'Lỗi đọc log: $e';
+    }
+  }
+
+  Future<void> clearGeminiDebugLogs() async {
+    try {
+      await _channel.invokeMethod('geminiClearDebugLogs');
+    } catch (_) {}
+  }
+
   Future<bool> sendErrorToGeminiTab({
     required String url,
     required String prompt,

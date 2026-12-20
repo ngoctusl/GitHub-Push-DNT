@@ -1431,7 +1431,15 @@ class MainActivity : FlutterActivity() {
                 "geminiSetAlwaysAutoDownload" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
                     GeminiPlatformView.desiredAlwaysAutoDownload = enabled
+                    GeminiPlatformView.addLog("CHANNEL setAlwaysAutoDownload=$enabled active=${GeminiPlatformView.activeInstance != null}")
                     GeminiPlatformView.activeInstance?.setAlwaysAutoDownload(enabled)
+                    result.success(true)
+                }
+                "geminiGetDebugLogs" -> {
+                    result.success(GeminiPlatformView.getLogs())
+                }
+                "geminiClearDebugLogs" -> {
+                    GeminiPlatformView.clearLogs()
                     result.success(true)
                 }
                 "geminiSendError" -> {
@@ -2510,8 +2518,41 @@ class GeminiPlatformView(
         var onUrlChanged: ((String) -> Unit)? = null
         @Volatile
         var desiredAlwaysAutoDownload: Boolean = false
+        private val logLock = Any()
+        private val debugLogs = ArrayDeque<String>()
+        private const val MAX_DEBUG_LOGS = 100
         private const val CHROME_MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        fun addLog(msg: String) {
+            try {
+                val cal = java.util.Calendar.getInstance()
+                val ts = String.format(
+                    "%02d:%02d:%02d",
+                    cal.get(java.util.Calendar.HOUR_OF_DAY),
+                    cal.get(java.util.Calendar.MINUTE),
+                    cal.get(java.util.Calendar.SECOND)
+                )
+                val line = "[$ts] ${msg.replace("\n", " ").take(260)}"
+                synchronized(logLock) {
+                    debugLogs.addLast(line)
+                    while (debugLogs.size > MAX_DEBUG_LOGS) {
+                        debugLogs.removeFirst()
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        fun getLogs(): String {
+            return synchronized(logLock) {
+                if (debugLogs.isEmpty()) "(Chưa có log nào — hãy mở chat Gemini và chờ vài giây)"
+                else debugLogs.joinToString("\n")
+            }
+        }
+
+        fun clearLogs() {
+            synchronized(logLock) { debugLogs.clear() }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -2534,6 +2575,7 @@ class GeminiPlatformView(
 
     init {
         activeInstance = this
+        addLog("INIT url=$initialUrl desiredAutoDl=$desiredAlwaysAutoDownload")
         val settings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -2563,6 +2605,7 @@ class GeminiPlatformView(
                 super.doUpdateVisitedHistory(view, url, isReload)
                 reportUrl(url)
                 val u = (url ?: "").lowercase()
+                addLog("PAGE_HISTORY autoDl=$alwaysAutoDownloadZip url=${(url ?: "").take(120)}")
                 if (alwaysAutoDownloadZip && u.contains("gemini.google.com")) {
                     mainHandler.postDelayed({
                         if (alwaysAutoDownloadZip) injectAlwaysAutoDownloadWatcher(true)
@@ -2575,6 +2618,7 @@ class GeminiPlatformView(
                 reportUrl(url)
                 try { CookieManager.getInstance().flush() } catch (_: Exception) {}
                 val u = (url ?: "").lowercase()
+                addLog("PAGE_FINISH autoDl=$alwaysAutoDownloadZip url=${(url ?: "").take(120)}")
                 if (alwaysAutoDownloadZip && u.contains("gemini.google.com")) {
                     injectAlwaysAutoDownloadWatcher(true)
                 }
@@ -2590,14 +2634,20 @@ class GeminiPlatformView(
         }
 
         webView.addJavascriptInterface(
-            GeminiBackgroundWorker.DntZipBlobBridge(context.applicationContext) {
-                mainHandler.post {
-                    Toast.makeText(context, "Đã tải tệp ZIP từ Gemini vào Download/", Toast.LENGTH_LONG).show()
-                }
-            },
+            GeminiBackgroundWorker.DntZipBlobBridge(
+                context = context.applicationContext,
+                onSaved = {
+                    addLog("BRIDGE_SAVED OK -> Download/")
+                    mainHandler.post {
+                        Toast.makeText(context, "Đã tải tệp ZIP từ Gemini vào Download/", Toast.LENGTH_LONG).show()
+                    }
+                },
+                onLog = { m -> addLog(m) }
+            ),
             "DntZipBlobBridge"
         )
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            addLog("DL_LISTENER mime=${mimeType ?: ""} cd=${contentDisposition ?: ""} url=${url.take(120)}")
             try {
                 GeminiBackgroundWorker.handleBlobOrHttpDownload(
                     context = context.applicationContext,
@@ -2605,10 +2655,13 @@ class GeminiPlatformView(
                     url = url,
                     userAgent = userAgent,
                     contentDisposition = contentDisposition,
-                    mimeType = mimeType
+                    mimeType = mimeType,
+                    onBlobSaved = { addLog("DL_ENQUEUE_OK url=${url.take(90)}") }
                 )
                 Toast.makeText(context, "Đang tải tệp từ Gemini vào Download/...", Toast.LENGTH_LONG).show()
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                addLog("DL_LISTENER_ERR ${e.message}")
+            }
         }
 
         webView.loadUrl(initialUrl)
@@ -2651,6 +2704,7 @@ class GeminiPlatformView(
         }
         val js = listOf(
             "(function(){",
+            "function dlog(m){ try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.log) window.DntZipBlobBridge.log(String(m)); } catch(e){} }",
             "if (!window.__dntDownloadHooked) {",
             "  window.__dntDownloadHooked = true;",
             "  function sendBlobUrl(url, name){",
@@ -2672,11 +2726,11 @@ class GeminiPlatformView(
             "    try {",
             "      const h = (this.getAttribute('href') || this.href || '').trim();",
             "      const d = (this.getAttribute('download') || '').trim();",
-            "      if (h.indexOf('blob:') === 0) {",
+            "      if (h.indexOf('blob:') === 0) { dlog('JS_HOOK_ANCHOR_BLOB ' + (d || 'no-name') + ' ' + h.slice(0,80));",
             "        sendBlobUrl(h, d || 'gemini_fix.zip');",
             "        return;",
             "      }",
-            "      if (d && (h.indexOf('http://') === 0 || h.indexOf('https://') === 0)) {",
+            "      if (d && (h.indexOf('http://') === 0 || h.indexOf('https://') === 0)) { dlog('JS_HOOK_ANCHOR_HTTP ' + d + ' ' + h.slice(0,90));",
             "        if (window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
             "          window.DntZipBlobBridge.saveHttpUrl(h, d);",
             "          return;",
@@ -2690,7 +2744,7 @@ class GeminiPlatformView(
             "    try {",
             "      const s = String(u || '').trim();",
             "      const sl = s.toLowerCase();",
-            "      if (sl.indexOf('blob:') === 0) { sendBlobUrl(s, 'gemini_fix.zip'); return null; }",
+            "      if (sl.indexOf('blob:') === 0) { dlog('JS_HOOK_OPEN_BLOB ' + s.slice(0,80)); sendBlobUrl(s, 'gemini_fix.zip'); return null; }",
             "      if (sl.indexOf('.zip') >= 0 || sl.indexOf('download') >= 0 || sl.indexOf('export') >= 0) {",
             "        if (window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
             "          window.DntZipBlobBridge.saveHttpUrl(s, '');",
@@ -2786,10 +2840,10 @@ class GeminiPlatformView(
             "function snapshotExisting(){",
             "  const list = collectZipLinks();",
             "  list.forEach(function(el){ seenKeys.add(keyOf(el)); });",
-            "  if (list.length > 0) hydrated = true;",
+            "  dlog('JS_SNAPSHOT count=' + list.length + ' url=' + location.href.slice(0,70)); if (list.length > 0) hydrated = true;",
             "}",
             "snapshotExisting();",
-            "setTimeout(function(){ if (!hydrated) { snapshotExisting(); hydrated = true; } }, 1800);",
+            "setTimeout(function(){ if (!hydrated) { snapshotExisting(); hydrated = true; dlog('JS_HYDRATED_TIMEOUT seen=' + seenKeys.size); } }, 1800);",
             "window.__dntAlwaysZipTimer = setInterval(function(){",
             "  if (location.href !== lastUrl) {",
             "    lastUrl = location.href;",
@@ -2801,18 +2855,19 @@ class GeminiPlatformView(
             "  }",
             "  if (!hydrated) return;",
             "  const links = collectZipLinks();",
+            "  if (window.__dntLastScanCount !== links.length) { window.__dntLastScanCount = links.length; dlog('JS_SCAN count=' + links.length + ' seen=' + seenKeys.size); }",
             "  for (let i = 0; i < links.length; i++) {",
             "    const el = links[i];",
             "    const k = keyOf(el);",
             "    if (!seenKeys.has(k)) {",
             "      seenKeys.add(k);",
             "      const label = ((el.innerText || el.textContent) || 'ZIP').replace(/\\s+/g, ' ').trim();",
-            "      if (window.DntZipBlobBridge && window.DntZipBlobBridge.notifyAutoClick) { window.DntZipBlobBridge.notifyAutoClick(label); }",
+            "      dlog('JS_DETECT_NEW tag=' + el.tagName + ' label=' + label.slice(0,60) + ' href=' + (el.getAttribute('href')||'').slice(0,80)); if (window.DntZipBlobBridge && window.DntZipBlobBridge.notifyAutoClick) { window.DntZipBlobBridge.notifyAutoClick(label); }",
             "      setTimeout(function(){",
             "        try {",
             "          const target = pickBestClickTarget(el);",
             "          const href = (target.getAttribute && target.getAttribute('href') || '').trim();",
-            "          if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "          dlog('JS_CLICK_TARGET tag=' + target.tagName + ' aria=' + (target.getAttribute && target.getAttribute('aria-label')||'').slice(0,40) + ' href=' + href.slice(0,80)); if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
             "            window.DntZipBlobBridge.saveHttpUrl(href, '');",
             "          } else {",
             "            dispatchRealClick(target);",
@@ -3084,8 +3139,14 @@ object GeminiBackgroundWorker {
 
     class DntZipBlobBridge(
         private val context: Context,
-        private val onSaved: (() -> Unit)? = null
+        private val onSaved: (() -> Unit)? = null,
+        private val onLog: ((String) -> Unit)? = null
     ) {
+        @JavascriptInterface
+        fun log(msg: String) {
+            try { onLog?.invoke(msg) } catch (_: Exception) {}
+        }
+
         @JavascriptInterface
         fun saveBase64File(fileName: String, base64Data: String) {
             try {
@@ -3097,8 +3158,11 @@ object GeminiBackgroundWorker {
                 val bytes = Base64.decode(base64Data, Base64.DEFAULT)
                 outFile.writeBytes(bytes)
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                onLog?.invoke("BRIDGE_B64_OK name=$finalName bytes=${bytes.size}")
                 onSaved?.invoke()
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                onLog?.invoke("BRIDGE_B64_ERR ${e.message}")
+            }
         }
 
         @JavascriptInterface
@@ -3125,16 +3189,20 @@ object GeminiBackgroundWorker {
                     setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
                 }
                 val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(req)
+                val id = dm.enqueue(req)
+                onLog?.invoke("BRIDGE_HTTP_OK id=$id name=$fileName")
                 onSaved?.invoke()
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                onLog?.invoke("BRIDGE_HTTP_ERR ${e.message}")
+            }
         }
 
         @JavascriptInterface
         fun notifyAutoClick(label: String) {
             try {
+                val clean = label.replace(Regex("\\s+"), " ").trim().take(48)
+                onLog?.invoke("AUTO_CLICK_TOAST $clean")
                 mainHandler.post {
-                    val clean = label.replace(Regex("\\s+"), " ").trim().take(48)
                     android.widget.Toast.makeText(
                         context,
                         "Tự bấm tải ZIP mới: $clean",

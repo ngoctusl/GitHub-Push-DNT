@@ -104,6 +104,126 @@ class _GeminiScreenState extends State<GeminiScreen> {
     );
   }
 
+  Future<void> _showDebugLogsSheet() async {
+    String logs = await widget.nativeBridge.getGeminiDebugLogs();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.72,
+            maxChildSize: 0.92,
+            builder: (_, scrollCtrl) => Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF475569),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      const Icon(Icons.bug_report_rounded, size: 19, color: Color(0xFF38BDF8)),
+                      const SizedBox(width: 7),
+                      const Expanded(
+                        child: Text(
+                          'Log chẩn đoán tự tải ZIP (tạm)',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Làm mới',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.refresh_rounded, size: 19),
+                        onPressed: () async {
+                          final fresh = await widget.nativeBridge.getGeminiDebugLogs();
+                          if (sheetCtx.mounted) setSheetState(() => logs = fresh);
+                        },
+                      ),
+                      IconButton(
+                        tooltip: 'Xóa log',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                        onPressed: () async {
+                          await widget.nativeBridge.clearGeminiDebugLogs();
+                          final fresh = await widget.nativeBridge.getGeminiDebugLogs();
+                          if (sheetCtx.mounted) setSheetState(() => logs = fresh);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(ClipboardData(text: logs));
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Đã copy toàn bộ log chẩn đoán!'),
+                                  duration: Duration(seconds: 2),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: const Text('Copy toàn bộ log gửi AI'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: () => Navigator.of(sheetCtx).pop(),
+                        child: const Text('Đóng'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF090E1A),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFF1F2D45)),
+                      ),
+                      child: SingleChildScrollView(
+                        controller: scrollCtrl,
+                        child: SelectableText(
+                          logs,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                            height: 1.45,
+                            color: Color(0xFFE2E8F0),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _showAttachProjectSheet() async {
     await _syncCurrentUrl();
     if (!mounted) return;
@@ -353,6 +473,27 @@ class _GeminiScreenState extends State<GeminiScreen> {
                 ),
               ),
             ],
+            InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: _showDebugLogsSheet,
+              child: Container(
+                margin: const EdgeInsets.only(right: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF59E0B).withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.4)),
+                ),
+                child: const Text(
+                  'Log',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFFF59E0B),
+                  ),
+                ),
+              ),
+            ),
             Icon(
               Icons.keyboard_arrow_down_rounded,
               size: 19,
