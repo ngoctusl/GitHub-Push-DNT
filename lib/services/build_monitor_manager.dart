@@ -40,7 +40,6 @@ class BuildMonitorManager extends ChangeNotifier {
   final Map<String, List<ReleaseInfo>> _releasesByRepo = <String, List<ReleaseInfo>>{};
   Map<String, String> _displayNames = <String, String>{};
   Map<String, String> _geminiUrls = <String, String>{};
-  Map<String, bool> _geminiAutoDownloadByRepo = <String, bool>{};
   bool _autoFixWithGemini = false;
   final Map<String, int> _autoFixAttempts = <String, int>{};
   final Set<int> _autoFixDispatchedRunIds = <int>{};
@@ -119,7 +118,6 @@ class BuildMonitorManager extends ChangeNotifier {
       _geminiUrls[repoFullName] = trimmed;
     }
     await storage.saveRepoGeminiUrls(_geminiUrls);
-    await _syncGeminiAutoDlTargetsToNative();
     notifyListeners();
     if (activeRunningCount > 0) {
       await _syncForegroundServiceState();
@@ -129,30 +127,6 @@ class BuildMonitorManager extends ChangeNotifier {
   List<String> get configuredGeminiRepos =>
       _geminiUrls.entries.where((e) => e.value.trim().isNotEmpty).map((e) => e.key).toList();
 
-  bool geminiAutoDownloadFor(String repoFullName) =>
-      _geminiAutoDownloadByRepo[repoFullName] ?? false;
-
-  Future<void> setRepoGeminiAutoDownload(String repoFullName, bool enabled) async {
-    if (enabled) {
-      _geminiAutoDownloadByRepo[repoFullName] = true;
-    } else {
-      _geminiAutoDownloadByRepo.remove(repoFullName);
-    }
-    await storage.saveRepoGeminiAutoDownloadMap(_geminiAutoDownloadByRepo);
-    await _syncGeminiAutoDlTargetsToNative();
-    notifyListeners();
-  }
-
-  Future<void> _syncGeminiAutoDlTargetsToNative() async {
-    final targets = <Map<String, String>>[];
-    for (final entry in _geminiAutoDownloadByRepo.entries) {
-      if (!entry.value) continue;
-      final url = (_geminiUrls[entry.key] ?? '').trim();
-      if (url.isEmpty || !url.toLowerCase().contains('gemini.google.com/app/')) continue;
-      targets.add({'repo': entry.key, 'url': url});
-    }
-    await nativeBridge.syncGeminiAutoDownloadTargets(targets);
-  }
 
   bool get autoFixWithGemini => _autoFixWithGemini;
 
@@ -218,9 +192,7 @@ class BuildMonitorManager extends ChangeNotifier {
     _notifiedKeys = await storage.getNotifiedRunKeys();
     _displayNames = await storage.getRepoDisplayNames();
     _geminiUrls = await storage.getRepoGeminiUrls();
-    _geminiAutoDownloadByRepo = await storage.getRepoGeminiAutoDownloadMap();
     _autoFixWithGemini = await storage.getGeminiAutoFixEnabled();
-    await _syncGeminiAutoDlTargetsToNative();
     _pollSeconds = await storage.getPollSeconds();
     if (_watchedRepos.isEmpty) {
       _watchedRepos = await storage.getWatchedRepos();

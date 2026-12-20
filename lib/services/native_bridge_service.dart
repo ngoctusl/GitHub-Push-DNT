@@ -217,45 +217,10 @@ class NativeBridgeService {
     }
   }
 
-  Future<void> setGeminiAlwaysAutoDownload(bool enabled) async {
-    try {
-      await _channel.invokeMethod('geminiSetAlwaysAutoDownload', {
-        'enabled': enabled,
-      });
-    } catch (_) {}
-  }
 
-  Future<String> getGeminiDebugLogs() async {
-    try {
-      return (await _channel.invokeMethod<String>('geminiGetDebugLogs')) ?? '';
-    } catch (e) {
-      return 'Lỗi đọc log: $e';
-    }
-  }
 
-  Future<void> clearGeminiDebugLogs() async {
-    try {
-      await _channel.invokeMethod('geminiClearDebugLogs');
-    } catch (_) {}
-  }
 
-  Future<void> syncGeminiAutoDownloadTargets(List<Map<String, String>> targets) async {
-    try {
-      await _channel.invokeMethod('geminiSyncAutoDlTargets', {
-        'targets': targets,
-      });
-    } catch (_) {}
-  }
 
-  Future<List<String>> getGeminiPageZips() async {
-    try {
-      final list = await _channel.invokeMethod<List<dynamic>>('geminiGetPageZips');
-      if (list == null) return const <String>[];
-      return list.map((e) => e.toString()).where((e) => e.trim().isNotEmpty).toList();
-    } catch (_) {
-      return const <String>[];
-    }
-  }
 
   Future<bool> sendErrorToGeminiTab({
     required String url,

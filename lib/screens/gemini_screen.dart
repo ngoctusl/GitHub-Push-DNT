@@ -22,7 +22,6 @@ class _GeminiScreenState extends State<GeminiScreen> {
   String _selectedRepo = '';
   String _currentUrl = 'https://gemini.google.com/app';
   Timer? _urlSyncTimer;
-  bool? _lastSyncedAlwaysDl;
   bool _toolbarExpanded = false;
 
   @override
@@ -105,7 +104,6 @@ class _GeminiScreenState extends State<GeminiScreen> {
   }
 
   Future<void> _showProjectZipSheet(String? matchedRepo) async {
-    final pageZips = await widget.nativeBridge.getGeminiPageZips();
     if (!mounted) return;
     final repoName = matchedRepo != null
         ? widget.monitor.displayNameFor(matchedRepo)
@@ -124,13 +122,11 @@ class _GeminiScreenState extends State<GeminiScreen> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (sheetCtx) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.58,
-        maxChildSize: 0.88,
-        builder: (_, scrollCtrl) => Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Center(
@@ -196,262 +192,93 @@ class _GeminiScreenState extends State<GeminiScreen> {
                 ],
               ),
               const SizedBox(height: 12),
-              Expanded(
-                child: ListView(
-                  controller: scrollCtrl,
-                  children: [
-                    if (matchedRepo != null) ...[
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF0B1120) : const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Theme.of(sheetCtx).dividerColor),
+              if (matchedRepo != null)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF0B1120) : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Theme.of(sheetCtx).dividerColor),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.verified_rounded, size: 16, color: Color(0xFF22C55E)),
+                          const SizedBox(width: 6),
+                          Text(
+                            rel != null && rel.tagName.isNotEmpty
+                                ? 'Bản mới nhất trên GitHub: ${rel.tagName}'
+                                : 'Chưa có Release trên GitHub',
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                          ),
+                        ],
+                      ),
+                      if (latestRun != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          latestRun.isRunning
+                              ? 'Trạng thái: Đang build #${latestRun.runNumber}'
+                              : (latestRun.isSuccess
+                                  ? 'Trạng thái: Build #${latestRun.runNumber} thành công'
+                                  : 'Trạng thái: Build #${latestRun.runNumber} bị lỗi/hủy'),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: latestRun.isRunning
+                                ? const Color(0xFF38BDF8)
+                                : (latestRun.isSuccess
+                                    ? const Color(0xFF22C55E)
+                                    : const Color(0xFFEF4444)),
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      ],
+                      if (asset != null) ...[
+                        const SizedBox(height: 8),
+                        Row(
                           children: [
-                            Row(
-                              children: [
-                                const Icon(Icons.verified_rounded, size: 16, color: Color(0xFF22C55E)),
-                                const SizedBox(width: 6),
-                                Text(
-                                  rel != null && rel.tagName.isNotEmpty
-                                      ? 'Bản mới nhất trên GitHub: ${rel.tagName}'
-                                      : 'Chưa có Release trên GitHub',
-                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                                ),
-                              ],
+                            Expanded(
+                              child: Text(
+                                asset.name,
+                                style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                            if (latestRun != null) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                latestRun.isRunning
-                                    ? 'Trạng thái: Đang build #${latestRun.runNumber}'
-                                    : (latestRun.isSuccess
-                                        ? 'Trạng thái: Build #${latestRun.runNumber} thành công'
-                                        : 'Trạng thái: Build #${latestRun.runNumber} bị lỗi/hủy'),
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: latestRun.isRunning
-                                      ? const Color(0xFF38BDF8)
-                                      : (latestRun.isSuccess
-                                          ? const Color(0xFF22C55E)
-                                          : const Color(0xFFEF4444)),
-                                  fontWeight: FontWeight.w600,
-                                ),
+                            const SizedBox(width: 8),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
-                            ],
-                            if (asset != null) ...[
-                              const SizedBox(height: 8),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      asset.name,
-                                      style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  FilledButton.icon(
-                                    style: FilledButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                      minimumSize: Size.zero,
-                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                    ),
-                                    onPressed: () async {
-                                      await Clipboard.setData(ClipboardData(text: asset.downloadUrl));
-                                      if (mounted) {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(content: Text('Đã copy link tải: ${asset.name}')),
-                                        );
-                                      }
-                                    },
-                                    icon: const Icon(Icons.link_rounded, size: 15),
-                                    label: const Text('Copy link', style: TextStyle(fontSize: 11.5)),
-                                  ),
-                                ],
-                              ),
-                            ],
+                              onPressed: () async {
+                                await Clipboard.setData(ClipboardData(text: asset.downloadUrl));
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Đã copy link tải: ${asset.name}')),
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.link_rounded, size: 15),
+                              label: const Text('Copy link', style: TextStyle(fontSize: 11.5)),
+                            ),
                           ],
                         ),
-                      ),
-                      const SizedBox(height: 12),
+                      ],
                     ],
-                    Text(
-                      'Tệp ZIP phát hiện trên khung chat này (${pageZips.length})',
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 6),
-                    if (pageZips.isEmpty)
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF0B1120) : const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: Theme.of(sheetCtx).dividerColor),
-                        ),
-                        child: Text(
-                          'Chưa thấy thẻ ZIP nào trong khung chat đang mở. Khi Gemini trả file ZIP mới, danh sách này sẽ tự cập nhật.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Theme.of(sheetCtx).colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      )
-                    else
-                      for (final z in pageZips)
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 7),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                          decoration: BoxDecoration(
-                            color: isDark ? const Color(0xFF0B1120) : const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.3)),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.archive_rounded, size: 17, color: Color(0xFF38BDF8)),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  z,
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                  ],
+                  ),
+                )
+              else
+                const Text(
+                  'Khung chat này chưa gắn với dự án nào. Bấm "Gắn dự án" để theo dõi bản Release tương ứng.',
+                  style: TextStyle(fontSize: 12.5),
                 ),
-              ),
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Future<void> _showDebugLogsSheet() async {
-    String logs = await widget.nativeBridge.getGeminiDebugLogs();
-    if (!mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheetCtx) => StatefulBuilder(
-        builder: (sheetCtx, setSheetState) {
-          return DraggableScrollableSheet(
-            expand: false,
-            initialChildSize: 0.72,
-            maxChildSize: 0.92,
-            builder: (_, scrollCtrl) => Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 38,
-                      height: 4,
-                      margin: const EdgeInsets.only(bottom: 10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF475569),
-                        borderRadius: BorderRadius.circular(99),
-                      ),
-                    ),
-                  ),
-                  Row(
-                    children: [
-                      const Icon(Icons.bug_report_rounded, size: 19, color: Color(0xFF38BDF8)),
-                      const SizedBox(width: 7),
-                      const Expanded(
-                        child: Text(
-                          'Log chẩn đoán tự tải ZIP (tạm)',
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Làm mới',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.refresh_rounded, size: 19),
-                        onPressed: () async {
-                          final fresh = await widget.nativeBridge.getGeminiDebugLogs();
-                          if (sheetCtx.mounted) setSheetState(() => logs = fresh);
-                        },
-                      ),
-                      IconButton(
-                        tooltip: 'Xóa log',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.delete_outline_rounded, size: 19),
-                        onPressed: () async {
-                          await widget.nativeBridge.clearGeminiDebugLogs();
-                          final fresh = await widget.nativeBridge.getGeminiDebugLogs();
-                          if (sheetCtx.mounted) setSheetState(() => logs = fresh);
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () async {
-                            await Clipboard.setData(ClipboardData(text: logs));
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Đã copy toàn bộ log chẩn đoán!'),
-                                  duration: Duration(seconds: 2),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(Icons.copy_rounded, size: 16),
-                          label: const Text('Copy toàn bộ log gửi AI'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton(
-                        onPressed: () => Navigator.of(sheetCtx).pop(),
-                        child: const Text('Đóng'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Expanded(
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF090E1A),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFF1F2D45)),
-                      ),
-                      child: SingleChildScrollView(
-                        controller: scrollCtrl,
-                        child: SelectableText(
-                          logs,
-                          style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 11,
-                            height: 1.45,
-                            color: Color(0xFFE2E8F0),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
       ),
     );
   }
@@ -627,7 +454,6 @@ class _GeminiScreenState extends State<GeminiScreen> {
     required bool isDark,
     required bool autoFix,
     required String? matchedRepo,
-    required bool repoAutoDl,
   }) {
     final label = matchedRepo != null
         ? widget.monitor.displayNameFor(matchedRepo)
@@ -702,14 +528,14 @@ class _GeminiScreenState extends State<GeminiScreen> {
                     margin: const EdgeInsets.only(right: 4),
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0EA5E9).withValues(alpha: repoAutoDl ? 0.22 : 0.12),
+                      color: const Color(0xFF0EA5E9).withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(
-                        color: const Color(0xFF38BDF8).withValues(alpha: repoAutoDl ? 0.65 : 0.35),
+                        color: const Color(0xFF38BDF8).withValues(alpha: 0.4),
                       ),
                     ),
                     child: Text(
-                      repoAutoDl ? '⬇ $ver' : '📦 $ver',
+                      '📦 $ver',
                       style: const TextStyle(
                         fontSize: 9.5,
                         fontWeight: FontWeight.w700,
@@ -719,27 +545,6 @@ class _GeminiScreenState extends State<GeminiScreen> {
                   ),
                 );
               },
-            ),
-            InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: _showDebugLogsSheet,
-              child: Container(
-                margin: const EdgeInsets.only(right: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF59E0B).withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.4)),
-                ),
-                child: const Text(
-                  'Log',
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFFF59E0B),
-                  ),
-                ),
-              ),
             ),
             Icon(
               Icons.keyboard_arrow_down_rounded,
@@ -762,12 +567,6 @@ class _GeminiScreenState extends State<GeminiScreen> {
         final autoFix = widget.monitor.autoFixWithGemini;
         final matchedRepo = _matchedRepoForUrl(_currentUrl);
         final isSpecificChat = _isSpecificGeminiChatUrl(_currentUrl);
-        final repoAutoDl =
-            matchedRepo != null && widget.monitor.geminiAutoDownloadFor(matchedRepo);
-        if (_lastSyncedAlwaysDl != repoAutoDl) {
-          _lastSyncedAlwaysDl = repoAutoDl;
-          widget.nativeBridge.setGeminiAlwaysAutoDownload(repoAutoDl);
-        }
 
         return Column(
           children: [
@@ -780,7 +579,6 @@ class _GeminiScreenState extends State<GeminiScreen> {
                       isDark: isDark,
                       autoFix: autoFix,
                       matchedRepo: matchedRepo,
-                      repoAutoDl: repoAutoDl,
                     )
                   : Container(
                       padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
@@ -930,42 +728,6 @@ class _GeminiScreenState extends State<GeminiScreen> {
                                                   ),
                                                   maxLines: 1,
                                                   overflow: TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                              const SizedBox(width: 6),
-                                              InkWell(
-                                                borderRadius: BorderRadius.circular(6),
-                                                onTap: () async {
-                                                  await widget.monitor.setRepoGeminiAutoDownload(
-                                                    matchedRepo,
-                                                    !repoAutoDl,
-                                                  );
-                                                },
-                                                child: Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                                  decoration: BoxDecoration(
-                                                    color: repoAutoDl
-                                                        ? const Color(0xFF0EA5E9).withValues(alpha: 0.22)
-                                                        : (isDark
-                                                            ? const Color(0xFF1E293B)
-                                                            : const Color(0xFFE2E8F0)),
-                                                    borderRadius: BorderRadius.circular(5),
-                                                    border: Border.all(
-                                                      color: repoAutoDl
-                                                          ? const Color(0xFF38BDF8)
-                                                          : Colors.transparent,
-                                                    ),
-                                                  ),
-                                                  child: Text(
-                                                    repoAutoDl ? '⬇ Tự tải ZIP: Bật' : '⬇ Tự tải ZIP: Tắt',
-                                                    style: TextStyle(
-                                                      fontSize: 9.5,
-                                                      fontWeight: FontWeight.w700,
-                                                      color: repoAutoDl
-                                                          ? const Color(0xFF38BDF8)
-                                                          : Theme.of(context).colorScheme.outline,
-                                                    ),
-                                                  ),
                                                 ),
                                               ),
                                             ],
