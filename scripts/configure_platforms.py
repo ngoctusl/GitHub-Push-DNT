@@ -2253,19 +2253,8 @@ class GeminiWebActivity : Activity() {
                 return false
             }
 
-            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                reportUrl(url)
-            }
-
-            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                super.doUpdateVisitedHistory(view, url, isReload)
-                reportUrl(url)
-            }
-
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                reportUrl(url)
                 try { CookieManager.getInstance().flush() } catch (_: Exception) {}
                 val u = (url ?: "").lowercase()
                 if (autoSendEnabled && pendingPrompt.isNotEmpty() && !alreadyAutoSent && u.contains("gemini.google.com")) {
@@ -2481,8 +2470,19 @@ class GeminiPlatformView(
                 return false
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                reportUrl(url)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                reportUrl(url)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                reportUrl(url)
                 try { CookieManager.getInstance().flush() } catch (_: Exception) {}
                 val u = (url ?: "").lowercase()
                 if (awaitingLoadToSend && pendingPrompt.isNotEmpty() && u.contains("gemini.google.com")) {
