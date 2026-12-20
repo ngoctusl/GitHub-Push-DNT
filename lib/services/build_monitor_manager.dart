@@ -118,6 +118,9 @@ class BuildMonitorManager extends ChangeNotifier {
     }
     await storage.saveRepoGeminiUrls(_geminiUrls);
     notifyListeners();
+    if (activeRunningCount > 0) {
+      await _syncForegroundServiceState();
+    }
   }
 
   List<String> get configuredGeminiRepos =>
@@ -129,6 +132,9 @@ class BuildMonitorManager extends ChangeNotifier {
     _autoFixWithGemini = enabled;
     await storage.saveGeminiAutoFixEnabled(enabled);
     notifyListeners();
+    if (activeRunningCount > 0) {
+      await _syncForegroundServiceState();
+    }
   }
 
   /// Lazily fetches and caches recent GitHub Releases to resolve download links for older builds.
@@ -759,6 +765,11 @@ class BuildMonitorManager extends ChangeNotifier {
         'percent': est.percent,
         'elapsedLabel': est.elapsedLabel,
         'isQueued': est.isQueued,
+        'autoFixWithGemini': _autoFixWithGemini,
+        'geminiChatUrl': geminiChatUrlFor(fullName) ?? '',
+        'commitMessage': latest.commitMessage,
+        'headBranch': latest.headBranch,
+        'headSha': latest.headSha,
       });
     }
 

@@ -949,6 +949,7 @@ class BuildMonitorService : Service() {
 
         val remaining = JSONArray()
         val completedAlerts = mutableListOf<Triple<Int, Triple<String, String, String>, Boolean>>()
+        val failedAutoFixJobs = mutableListOf<JSONObject>()
         val nowMs = System.currentTimeMillis()
 
         for (obj in runs) {
@@ -974,6 +975,7 @@ class BuildMonitorService : Service() {
 
             if (ghStatus == "completed") {
                 if (conclusion == "success") {
+                    GeminiBackgroundWorker.resetAttempts(this, repoFullName)
                     var finalTransition = transition
                     val (relCode, relJson) = githubGetJson("https://api.github.com/repos/$repoFullName/releases/latest", token)
                     if (relCode in 200..299 && relJson != null) {
@@ -989,6 +991,11 @@ class BuildMonitorService : Service() {
                 } else {
                     val reason = if (conclusion.isNotEmpty()) conclusion else "failure"
                     completedAlerts.add(Triple(notifId, Triple(displayName, "$transition • Build bị lỗi ($reason)", "error"), false))
+                    val autoFix = obj.optBoolean("autoFixWithGemini", false)
+                    val chatUrl = obj.optString("geminiChatUrl", "").trim()
+                    if (autoFix && chatUrl.isNotEmpty() && GeminiPlatformView.activeInstance == null) {
+                        failedAutoFixJobs.add(obj)
+                    }
                 }
             } else {
                 lastQueued = (ghStatus == "queued")
@@ -1024,10 +1031,47 @@ class BuildMonitorService : Service() {
 
         saveActiveBuilds(this, token, remaining.toString())
 
+        // Launch background Gemini auto-fix if app was swiped away and failed build has a linked chat URL
+        var startedBackgroundAutoFix = false
+        for (failObj in failedAutoFixJobs) {
+            val started = GeminiBackgroundWorker.triggerAutoFixFromService(
+                context = applicationContext,
+                token = token,
+                runObj = failObj,
+                onAllDone = {
+                    val stillRemaining = parseActiveRuns(loadActiveRunsJson(applicationContext))
+                    if (stillRemaining.isEmpty() && !GeminiBackgroundWorker.isRunning) {
+                        stopForegroundCleanly(removeNotif = true)
+                    }
+                }
+            )
+            if (started) startedBackgroundAutoFix = true
+        }
+
         // Detach/rebind foreground service BEFORE posting completion heads-up alerts so HyperOS pops the banner!
         if (remaining.length() == 0) {
             stopNativePollerLoop()
-            stopForegroundCleanly(removeNotif = true)
+            if (!startedBackgroundAutoFix && !GeminiBackgroundWorker.isRunning) {
+                stopForegroundCleanly(removeNotif = true)
+            } else {
+                // Keep foreground service alive with a silent Gemini auto-fix card until ZIP download finishes
+                val bgNotif = postBuildAlertNotification(
+                    context = this,
+                    id = NOTIF_ID_SERVICE,
+                    title = "Gemini đang tự sửa lỗi nền",
+                    body = "Đã gửi báo cáo lỗi vào khung chat • Đang chờ tải tệp ZIP mới...",
+                    status = "building",
+                    openTab = "gemini",
+                    progress = -1,
+                    silentUpdate = true
+                )
+                currentForegroundNotifId = NOTIF_ID_SERVICE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIF_ID_SERVICE, bgNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                } else {
+                    startForeground(NOTIF_ID_SERVICE, bgNotif)
+                }
+            }
         } else if (completedAlerts.any { it.first == currentForegroundNotifId }) {
             val next = remaining.optJSONObject(0)
             if (next != null) {
@@ -1369,7 +1413,14 @@ class MainActivity : FlutterActivity() {
                         inst.sendErrorPrompt(url, prompt, autoDownloadZip)
                         result.success(true)
                     } else {
-                        result.success(false)
+                        GeminiBackgroundWorker.sendPromptHeadless(
+                            context = applicationContext,
+                            chatUrl = url,
+                            prompt = prompt,
+                            autoDownloadZip = autoDownloadZip,
+                            onFinished = null
+                        )
+                        result.success(true)
                     }
                 }
                 "openGeminiWebView" -> {
@@ -2631,6 +2682,410 @@ class GeminiPlatformView(
 }
 """
 
+
+GEMINI_BACKGROUND_WORKER_KT = r"""package com.dnt.github_push_dnt
+
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+object GeminiBackgroundWorker {
+    private const val CHROME_MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    private const val PREFS_NAME = "dnt_gemini_bg_autofix_prefs"
+    private const val MAX_ATTEMPTS = 2
+    private const val TIMEOUT_MS = 300_000L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    var isRunning: Boolean = false
+        private set
+
+    private var activeWebView: WebView? = null
+    private var timeoutRunnable: Runnable? = null
+
+    fun resetAttempts(context: Context, repoFullName: String) {
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove("attempts_$repoFullName")
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun getAttempts(context: Context, repoFullName: String): Int {
+        return try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getInt("attempts_$repoFullName", 0)
+        } catch (_: Exception) { 0 }
+    }
+
+    private fun markAttempt(context: Context, repoFullName: String, runId: Long) {
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val next = prefs.getInt("attempts_$repoFullName", 0) + 1
+            prefs.edit()
+                .putInt("attempts_$repoFullName", next)
+                .putBoolean("sent_run_$runId", true)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun alreadySentRun(context: Context, runId: Long): Boolean {
+        return try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean("sent_run_$runId", false)
+        } catch (_: Exception) { false }
+    }
+
+    fun triggerAutoFixFromService(
+        context: Context,
+        token: String,
+        runObj: JSONObject,
+        onAllDone: (() -> Unit)? = null
+    ): Boolean {
+        val repoFullName = runObj.optString("repoFullName", "").trim()
+        val runId = runObj.optLong("runId", 0L)
+        val runNumber = runObj.optInt("runNumber", 0)
+        val chatUrl = runObj.optString("geminiChatUrl", "").trim()
+        val commitMessage = runObj.optString("commitMessage", "").trim()
+        val headBranch = runObj.optString("headBranch", "main").trim().ifEmpty { "main" }
+        val headSha = runObj.optString("headSha", "").trim()
+
+        if (repoFullName.isEmpty() || runId <= 0L || chatUrl.isEmpty() || token.isEmpty()) return false
+        if (alreadySentRun(context, runId)) return false
+        if (getAttempts(context, repoFullName) >= MAX_ATTEMPTS) return false
+
+        markAttempt(context, repoFullName, runId)
+        isRunning = true
+
+        ioExecutor.execute {
+            val prompt = buildFailedRunPrompt(
+                token = token,
+                repoFullName = repoFullName,
+                runId = runId,
+                runNumber = runNumber,
+                headBranch = headBranch,
+                headSha = headSha,
+                commitMessage = commitMessage
+            )
+            sendPromptHeadless(
+                context = context,
+                chatUrl = chatUrl,
+                prompt = prompt,
+                autoDownloadZip = true,
+                onFinished = onAllDone
+            )
+        }
+        return true
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun sendPromptHeadless(
+        context: Context,
+        chatUrl: String,
+        prompt: String,
+        autoDownloadZip: Boolean,
+        onFinished: (() -> Unit)? = null
+    ) {
+        if (chatUrl.isBlank() || prompt.isBlank()) {
+            isRunning = false
+            onFinished?.invoke()
+            return
+        }
+        isRunning = true
+        mainHandler.post {
+            cleanupWebView()
+            var injected = false
+            val wv = WebView(context.applicationContext)
+            activeWebView = wv
+
+            val settings = wv.settings
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.allowFileAccess = true
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.userAgentString = CHROME_MOBILE_UA
+
+            val cookieMgr = CookieManager.getInstance()
+            cookieMgr.setAcceptCookie(true)
+            cookieMgr.setAcceptThirdPartyCookies(wv, true)
+
+            wv.webChromeClient = WebChromeClient()
+            wv.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    return false
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    try { CookieManager.getInstance().flush() } catch (_: Exception) {}
+                    val u = (url ?: "").lowercase()
+                    if (!injected && u.contains("gemini.google.com")) {
+                        injected = true
+                        injectPromptAndWatchZip(wv, prompt, autoDownloadZip)
+                    }
+                }
+            }
+
+            wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                try {
+                    val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                    val req = DownloadManager.Request(Uri.parse(url)).apply {
+                        setMimeType(mimeType)
+                        val cookies = CookieManager.getInstance().getCookie(url)
+                        if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                        addRequestHeader("User-Agent", userAgent ?: CHROME_MOBILE_UA)
+                        setTitle(fileName)
+                        setDescription("Gemini vừa tạo bản sửa lỗi • Đang tải về Download/...")
+                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    }
+                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    dm.enqueue(req)
+                } catch (_: Exception) {}
+
+                // Finish cleanly 3s after enqueuing the ZIP download
+                mainHandler.postDelayed({
+                    finishAndCleanup(onFinished)
+                }, 3000L)
+            }
+
+            val tr = Runnable {
+                finishAndCleanup(onFinished)
+            }
+            timeoutRunnable = tr
+            mainHandler.postDelayed(tr, TIMEOUT_MS)
+
+            wv.loadUrl(chatUrl)
+        }
+    }
+
+    private fun finishAndCleanup(onFinished: (() -> Unit)?) {
+        cleanupWebView()
+        isRunning = false
+        try {
+            onFinished?.invoke()
+        } catch (_: Exception) {}
+    }
+
+    private fun cleanupWebView() {
+        timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        timeoutRunnable = null
+        try { CookieManager.getInstance().flush() } catch (_: Exception) {}
+        try {
+            activeWebView?.stopLoading()
+            activeWebView?.destroy()
+        } catch (_: Exception) {}
+        activeWebView = null
+    }
+
+    private fun injectPromptAndWatchZip(webView: WebView, prompt: String, autoDownloadZip: Boolean) {
+        val quoted = JSONObject.quote(prompt)
+        val watchFlag = if (autoDownloadZip) "true" else "false"
+        val js = listOf(
+            "(function(){",
+            "const promptText = " + quoted + ";",
+            "const autoDl = " + watchFlag + ";",
+            "function collectZipLinks(){",
+            "  const out = [];",
+            "  document.querySelectorAll('a[href], button, [role="button"]').forEach(function(el){",
+            "    const h = (el.getAttribute('href') || '').toLowerCase();",
+            "    const d = (el.getAttribute('download') || '').toLowerCase();",
+            "    const t = (el.textContent || '').toLowerCase();",
+            "    const a = (el.getAttribute('aria-label') || '').toLowerCase();",
+            "    if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || t.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0) out.push(el);",
+            "  });",
+            "  return out;",
+            "}",
+            "const existingCount = collectZipLinks().length;",
+            "let attempts = 0;",
+            "function findInput(){",
+            "  return document.querySelector('rich-textarea .ql-editor[contenteditable="true"]')",
+            "    || document.querySelector('.ql-editor[contenteditable="true"]')",
+            "    || document.querySelector('div[role="textbox"][contenteditable="true"]')",
+            "    || document.querySelector('textarea');",
+            "}",
+            "function findSendBtn(){",
+            "  return document.querySelector('button.send-button:not([disabled])')",
+            "    || document.querySelector('button[aria-label*="Send"]:not([disabled])')",
+            "    || document.querySelector('button[aria-label*="Gửi"]:not([disabled])')",
+            "    || document.querySelector('button[data-test-id="send-button"]:not([disabled])');",
+            "}",
+            "const timer = setInterval(function(){",
+            "  attempts++;",
+            "  const el = findInput();",
+            "  if (el) {",
+            "    clearInterval(timer);",
+            "    el.focus();",
+            "    try {",
+            "      document.execCommand('selectAll', false, null);",
+            "      document.execCommand('insertText', false, promptText);",
+            "    } catch (e) { el.textContent = promptText; }",
+            "    el.dispatchEvent(new Event('input', { bubbles: true }));",
+            "    setTimeout(function(){",
+            "      const btn = findSendBtn();",
+            "      if (btn) btn.click();",
+            "      if (autoDl) {",
+            "        let dlTicks = 0;",
+            "        const dlTimer = setInterval(function(){",
+            "          dlTicks++;",
+            "          const nowLinks = collectZipLinks();",
+            "          if (nowLinks.length > existingCount) {",
+            "            clearInterval(dlTimer);",
+            "            const newest = nowLinks[nowLinks.length - 1];",
+            "            setTimeout(function(){ try { newest.click(); } catch (e) {} }, 800);",
+            "          } else if (dlTicks >= 115) {",
+            "            clearInterval(dlTimer);",
+            "          }",
+            "        }, 2500);",
+            "      }",
+            "    }, 700);",
+            "  } else if (attempts >= 30) { clearInterval(timer); }",
+            "}, 700);",
+            "})();"
+        ).joinToString("\n")
+        webView.evaluateJavascript(js, null)
+    }
+
+    private fun httpGetText(urlStr: String, token: String, sendAuth: Boolean = true): String {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "GitHub-Push-DNT-Android")
+                if (sendAuth) setRequestProperty("Authorization", "Bearer $token")
+            }
+            val code = conn.responseCode
+            if (code in 301..308) {
+                val loc = conn.getHeaderField("Location")
+                if (!loc.isNullOrEmpty()) {
+                    return httpGetText(loc, token, sendAuth = false)
+                }
+            }
+            if (code in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                ""
+            }
+        } catch (_: Exception) {
+            ""
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun buildFailedRunPrompt(
+        token: String,
+        repoFullName: String,
+        runId: Long,
+        runNumber: Int,
+        headBranch: String,
+        headSha: String,
+        commitMessage: String
+    ): String {
+        val jobsText = httpGetText("https://api.github.com/repos/$repoFullName/actions/runs/$runId/jobs", token)
+        val failedJobLabels = mutableListOf<String>()
+        val errorLines = LinkedHashSet<String>()
+
+        try {
+            val root = JSONObject(jobsText)
+            val jobs = root.optJSONArray("jobs")
+            if (jobs != null) {
+                var fetchedLogs = 0
+                for (i in 0 until jobs.length()) {
+                    val job = jobs.optJSONObject(i) ?: continue
+                    val concl = job.optString("conclusion", "")
+                    if (concl == "failure" || concl == "timed_out") {
+                        val jobId = job.optLong("id", 0L)
+                        val jobName = job.optString("name", "Build")
+                        val failedSteps = mutableListOf<String>()
+                        val steps = job.optJSONArray("steps")
+                        if (steps != null) {
+                            for (s in 0 until steps.length()) {
+                                val st = steps.optJSONObject(s) ?: continue
+                                if (st.optString("conclusion", "") == "failure") {
+                                    failedSteps.add(st.optString("name", ""))
+                                }
+                            }
+                        }
+                        val stepStr = if (failedSteps.isNotEmpty()) " → Step: ${failedSteps.joinToString(", ")}" else ""
+                        failedJobLabels.add("$jobName [$concl]$stepStr")
+
+                        if (jobId > 0L && fetchedLogs < 2) {
+                            fetchedLogs++
+                            val rawLog = httpGetText("https://api.github.com/repos/$repoFullName/actions/jobs/$jobId/logs", token)
+                            extractKeyErrors(rawLog, errorLines)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        val shortSha = if (headSha.length >= 7) headSha.substring(0, 7) else headSha
+        val sb = StringBuilder()
+        sb.append("Build GitHub Actions bị LỖI, hãy chỉ rõ file/dòng lỗi, sửa dứt điểm và tăng phiên bản:\n")
+        sb.append("- Repo: $repoFullName ($headBranch) | Run #$runNumber")
+        if (shortSha.isNotEmpty()) sb.append(" | Commit $shortSha")
+        sb.append("\n")
+        if (commitMessage.isNotEmpty()) {
+            sb.append("- Ghi chú: ${commitMessage.lines().first().trim()}\n")
+        }
+        if (failedJobLabels.isNotEmpty()) {
+            sb.append("- Job lỗi: ${failedJobLabels.joinToString(" ; ")}\n")
+        }
+        sb.append("```text\n")
+        if (errorLines.isNotEmpty()) {
+            sb.append(errorLines.take(35).joinToString("\n"))
+        } else {
+            sb.append("Không trích xuất được dòng log chi tiết từ GitHub Actions (Run #$runNumber).")
+        }
+        sb.append("\n```")
+        return sb.toString()
+    }
+
+    private fun extractKeyErrors(rawLog: String, out: LinkedHashSet<String>) {
+        if (rawLog.isEmpty()) return
+        val regex = Regex(
+            "(^e:\\s|error:|fatal:|exception|failure:|unresolved reference|syntaxerror|assertionerror|traceback|gradle task .* failed|build failed|process completed with exit code)",
+            RegexOption.IGNORE_CASE
+        )
+        for (line in rawLog.lines()) {
+            val cleaned = line.replace(Regex("^\\d{4}-\\d{2}-\\d{2}T[0-9:.]+Z\\s*"), "").trim()
+            if (cleaned.isEmpty() || cleaned.startsWith("##[")) continue
+            if (regex.containsMatchIn(cleaned)) {
+                out.add(if (cleaned.length > 260) cleaned.substring(0, 260) else cleaned)
+                if (out.size >= 35) break
+            }
+        }
+    }
+}
+"""
+
 def clean_old_kotlin_activities():
     kotlin_root = os.path.join(MAIN_DIR, "kotlin")
     if not os.path.exists(kotlin_root):
@@ -2661,6 +3116,7 @@ def main():
     write_text(os.path.join(KOTLIN_PKG_DIR, "MainActivity.kt"), MAIN_ACTIVITY_KT)
     write_text(os.path.join(KOTLIN_PKG_DIR, "GeminiWebActivity.kt"), GEMINI_WEB_ACTIVITY_KT)
     write_text(os.path.join(KOTLIN_PKG_DIR, "GeminiPlatformView.kt"), GEMINI_PLATFORM_VIEW_KT)
+    write_text(os.path.join(KOTLIN_PKG_DIR, "GeminiBackgroundWorker.kt"), GEMINI_BACKGROUND_WORKER_KT)
     setup_icons()
     patch_pub_cache_plugins()
     patch_root_gradle_mirror()
