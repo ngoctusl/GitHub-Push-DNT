@@ -2598,6 +2598,9 @@ class GeminiPlatformView(
     private var awaitingLoadToSend: Boolean = false
     private var lastReportedUrl: String = ""
     private var alwaysAutoDownloadZip: Boolean = desiredAlwaysAutoDownload
+    private val reinjectRunnable = Runnable {
+        if (alwaysAutoDownloadZip) injectAlwaysAutoDownloadWatcher(true)
+    }
 
     private fun reportUrl(url: String?) {
         val u = (url ?: "").trim()
@@ -2644,9 +2647,8 @@ class GeminiPlatformView(
                 addLog("PAGE_HISTORY autoDl=$alwaysAutoDownloadZip url=${(url ?: "").take(120)}")
                 setPageZips(emptyList())
                 if (alwaysAutoDownloadZip && u.contains("gemini.google.com")) {
-                    mainHandler.postDelayed({
-                        if (alwaysAutoDownloadZip) injectAlwaysAutoDownloadWatcher(true)
-                    }, 900L)
+                    mainHandler.removeCallbacks(reinjectRunnable)
+                    mainHandler.postDelayed(reinjectRunnable, 1100L)
                 }
             }
 
@@ -2794,6 +2796,7 @@ class GeminiPlatformView(
             "  };",
             "}",
             "if (window.__dntAlwaysZipTimer) { clearInterval(window.__dntAlwaysZipTimer); window.__dntAlwaysZipTimer = null; }",
+            "if (window.__dntHydrateTimer) { clearTimeout(window.__dntHydrateTimer); window.__dntHydrateTimer = null; }",
             "function queryAllDeep(root, sel){",
             "  const res = [];",
             "  function walk(node){",
@@ -2856,10 +2859,28 @@ class GeminiPlatformView(
             "  }",
             "  return btns.length > 0 ? btns[0] : el;",
             "}",
+            "function cardLabelOf(el){",
+            "  function clean(s){ return (s || '').replace(/\\s+/g, ' ').trim(); }",
+            "  const direct = clean((el.innerText || el.textContent) || '');",
+            "  const aria = clean(el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title')) || '');",
+            "  if (direct.length >= 6 && direct.length <= 140 && direct.toLowerCase() !== 'zip') return direct;",
+            "  if (aria.length >= 6 && aria.length <= 140) return aria;",
+            "  let p = el.parentElement;",
+            "  for (let k = 0; k < 6 && p; k++, p = p.parentElement) {",
+            "    const pt = clean((p.innerText || p.textContent) || '');",
+            "    if (pt.length >= 6 && pt.length <= 240 && pt.toLowerCase() !== 'zip') return pt.slice(0, 120);",
+            "  }",
+            "  return direct || aria || 'ZIP';",
+            "}",
             "function keyOf(el){",
-            "  const h = (el.getAttribute('href') || '').trim();",
-            "  const t = ((el.innerText || el.textContent) || '').replace(/\\s+/g, ' ').trim();",
-            "  return h ? ('h:' + h) : ('t:' + t);",
+            "  const h = (el.getAttribute && el.getAttribute('href') || '').trim();",
+            "  if (h) return 'h:' + h;",
+            "  const lbl = cardLabelOf(el);",
+            "  const cleanLbl = lbl.toLowerCase().replace(/\\s+/g, ' ').trim();",
+            "  if (cleanLbl && cleanLbl !== 'zip') return 't:' + cleanLbl;",
+            "  const all = collectZipLinks();",
+            "  const idx = all.indexOf(el);",
+            "  return 'i:' + idx + ':' + (el.tagName || '');",
             "}",
             "function dispatchRealClick(target){",
             "  if (!target) return;",
@@ -2878,11 +2899,11 @@ class GeminiPlatformView(
             "function snapshotExisting(){",
             "  const list = collectZipLinks();",
             "  list.forEach(function(el){ seenKeys.add(keyOf(el)); });",
-            "  try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.reportPageZips) { const lbls = list.map(function(el){ return ((el.innerText || el.textContent) || 'ZIP').replace(/\\s+/g, ' ').trim().slice(0, 80); }); window.DntZipBlobBridge.reportPageZips(JSON.stringify(lbls)); } } catch(e){}",
-            "  dlog('JS_SNAPSHOT count=' + list.length + ' url=' + location.href.slice(0,70)); if (list.length > 0) hydrated = true;",
+            "  try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.reportPageZips) { const lbls = Array.from(new Set(list.map(function(el){ return cardLabelOf(el).slice(0, 80); }))); window.DntZipBlobBridge.reportPageZips(JSON.stringify(lbls)); } } catch(e){}",
+            "  const sample = list.length > 0 ? cardLabelOf(list[0]).slice(0,40) : ''; dlog('JS_SNAPSHOT count=' + list.length + ' uniq=' + seenKeys.size + (sample ? (' first=' + sample) : '')); if (list.length > 0) hydrated = true;",
             "}",
             "snapshotExisting();",
-            "setTimeout(function(){ if (!hydrated) { snapshotExisting(); hydrated = true; dlog('JS_HYDRATED_TIMEOUT seen=' + seenKeys.size); } }, 1800);",
+            "window.__dntHydrateTimer = setTimeout(function(){ if (!hydrated) { snapshotExisting(); hydrated = true; dlog('JS_HYDRATED_TIMEOUT seen=' + seenKeys.size); } }, 1800);",
             "window.__dntAlwaysZipTimer = setInterval(function(){",
             "  if (location.href !== lastUrl) {",
             "    lastUrl = location.href;",
@@ -2894,13 +2915,13 @@ class GeminiPlatformView(
             "  }",
             "  if (!hydrated) return;",
             "  const links = collectZipLinks();",
-            "  if (window.__dntLastScanCount !== links.length) { window.__dntLastScanCount = links.length; dlog('JS_SCAN count=' + links.length + ' seen=' + seenKeys.size); try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.reportPageZips) { const lbls = links.map(function(el){ return ((el.innerText || el.textContent) || 'ZIP').replace(/\\s+/g, ' ').trim().slice(0, 80); }); window.DntZipBlobBridge.reportPageZips(JSON.stringify(lbls)); } } catch(e){} }",
+            "  if (window.__dntLastScanCount !== links.length) { window.__dntLastScanCount = links.length; dlog('JS_SCAN count=' + links.length + ' seen=' + seenKeys.size); try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.reportPageZips) { const lbls = Array.from(new Set(links.map(function(el){ return cardLabelOf(el).slice(0, 80); }))); window.DntZipBlobBridge.reportPageZips(JSON.stringify(lbls)); } } catch(e){} }",
             "  for (let i = 0; i < links.length; i++) {",
             "    const el = links[i];",
             "    const k = keyOf(el);",
             "    if (!seenKeys.has(k)) {",
             "      seenKeys.add(k);",
-            "      const label = ((el.innerText || el.textContent) || 'ZIP').replace(/\\s+/g, ' ').trim();",
+            "      const label = cardLabelOf(el);",
             "      dlog('JS_DETECT_NEW tag=' + el.tagName + ' label=' + label.slice(0,60) + ' href=' + (el.getAttribute('href')||'').slice(0,80)); if (window.DntZipBlobBridge && window.DntZipBlobBridge.notifyAutoClick) { window.DntZipBlobBridge.notifyAutoClick(label); }",
             "      setTimeout(function(){",
             "        try {",
@@ -3052,6 +3073,7 @@ class GeminiPlatformView(
 
     override fun dispose() {
         alwaysAutoDownloadZip = false
+        mainHandler.removeCallbacks(reinjectRunnable)
         try {
             webView.evaluateJavascript(
                 "if(window.__dntAlwaysZipTimer){clearInterval(window.__dntAlwaysZipTimer);window.__dntAlwaysZipTimer=null;}",
@@ -3375,6 +3397,7 @@ object GeminiBackgroundWorker {
 
             try {
                 val wv = WebView(context)
+                wv.layout(0, 0, 1080, 1920)
                 bgZipWebView = wv
                 val s = wv.settings
                 s.javaScriptEnabled = true
@@ -3436,6 +3459,7 @@ object GeminiBackgroundWorker {
                                 labels.add(labelsArr.optString(i, "ZIP"))
                             }
                             if (keys.isEmpty()) return
+                            reportedCards = true
 
                             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                             val pKey = seenPrefKey(repo)
@@ -3597,10 +3621,28 @@ object GeminiBackgroundWorker {
                         "  });",
                         "  return out;",
                         "}",
+                        "function cardLabelOf(el){",
+                        "  function clean(s){ return (s || '').replace(/\\s+/g, ' ').trim(); }",
+                        "  const direct = clean((el.innerText || el.textContent) || '');",
+                        "  const aria = clean(el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title')) || '');",
+                        "  if (direct.length >= 6 && direct.length <= 140 && direct.toLowerCase() !== 'zip') return direct;",
+                        "  if (aria.length >= 6 && aria.length <= 140) return aria;",
+                        "  let p = el.parentElement;",
+                        "  for (let k = 0; k < 6 && p; k++, p = p.parentElement) {",
+                        "    const pt = clean((p.innerText || p.textContent) || '');",
+                        "    if (pt.length >= 6 && pt.length <= 240 && pt.toLowerCase() !== 'zip') return pt.slice(0, 120);",
+                        "  }",
+                        "  return direct || aria || 'ZIP';",
+                        "}",
                         "function keyOf(el){",
-                        "  const h = (el.getAttribute('href') || '').trim();",
-                        "  const t = ((el.innerText || el.textContent) || '').replace(/\\s+/g, ' ').trim();",
-                        "  return h ? ('h:' + h) : ('t:' + t);",
+                        "  const h = (el.getAttribute && el.getAttribute('href') || '').trim();",
+                        "  if (h) return 'h:' + h;",
+                        "  const lbl = cardLabelOf(el);",
+                        "  const cleanLbl = lbl.toLowerCase().replace(/\\s+/g, ' ').trim();",
+                        "  if (cleanLbl && cleanLbl !== 'zip') return 't:' + cleanLbl;",
+                        "  const all = collectZipLinks();",
+                        "  const idx = all.indexOf(el);",
+                        "  return 'i:' + idx + ':' + (el.tagName || '');",
                         "}",
                         "const list = collectZipLinks();",
                         "window.__dntBgCards = list;",
@@ -3631,7 +3673,7 @@ object GeminiBackgroundWorker {
                         "};",
                         "if (list.length > 0 && window.DntBgZipBridge && window.DntBgZipBridge.onCards) {",
                         "  const ks = list.map(keyOf);",
-                        "  const ls = list.map(function(el){ return ((el.innerText || el.textContent) || 'ZIP').replace(/\\s+/g, ' ').trim(); });",
+                        "  const ls = list.map(function(el){ return cardLabelOf(el); });",
                         "  window.DntBgZipBridge.onCards(JSON.stringify(ks), JSON.stringify(ls));",
                         "}",
                         "})();"
@@ -3639,13 +3681,22 @@ object GeminiBackgroundWorker {
                     wv.evaluateJavascript(js, null)
                 }
 
+                var reportedCards = false
                 wv.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         if (scanInjected) return
                         scanInjected = true
-                        mainHandler.postDelayed({ injectScanJs() }, 3500L)
-                        mainHandler.postDelayed({ injectScanJs() }, 8500L)
+                        GeminiPlatformView.addLog("BG_PAGE_FINISH repo=$repo")
+                        mainHandler.postDelayed({ if (!cleaned && !reportedCards) injectScanJs() }, 3000L)
+                        mainHandler.postDelayed({ if (!cleaned && !reportedCards) injectScanJs() }, 7000L)
+                        mainHandler.postDelayed({ if (!cleaned && !reportedCards) injectScanJs() }, 13000L)
+                        mainHandler.postDelayed({
+                            if (!cleaned && !reportedCards) {
+                                GeminiPlatformView.addLog("BG_NO_CARDS repo=$repo")
+                                cleanup()
+                            }
+                        }, 17500L)
                     }
                 }
                 wv.loadUrl(chatUrl)
