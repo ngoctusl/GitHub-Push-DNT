@@ -1255,6 +1255,13 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) {}
             }
         }
+        GeminiPlatformView.onUrlChanged = { url ->
+            runOnUiThread {
+                try {
+                    methodChannel?.invokeMethod("geminiUrlChanged", url)
+                } catch (_: Exception) {}
+            }
+        }
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
                 "consumePendingOpenTab" -> {
@@ -2246,8 +2253,19 @@ class GeminiWebActivity : Activity() {
                 return false
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                reportUrl(url)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                reportUrl(url)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                reportUrl(url)
                 try { CookieManager.getInstance().flush() } catch (_: Exception) {}
                 val u = (url ?: "").lowercase()
                 if (autoSendEnabled && pendingPrompt.isNotEmpty() && !alreadyAutoSent && u.contains("gemini.google.com")) {
@@ -2418,6 +2436,8 @@ class GeminiPlatformView(
     companion object {
         @Volatile
         var activeInstance: GeminiPlatformView? = null
+        @Volatile
+        var onUrlChanged: ((String) -> Unit)? = null
         private const val CHROME_MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
@@ -2427,6 +2447,17 @@ class GeminiPlatformView(
     private var pendingPrompt: String = ""
     private var pendingAutoDownload: Boolean = false
     private var awaitingLoadToSend: Boolean = false
+    private var lastReportedUrl: String = ""
+
+    private fun reportUrl(url: String?) {
+        val u = (url ?: "").trim()
+        if (u.isNotEmpty() && u != lastReportedUrl) {
+            lastReportedUrl = u
+            try {
+                onUrlChanged?.invoke(u)
+            } catch (_: Exception) {}
+        }
+    }
 
     init {
         activeInstance = this
@@ -2485,6 +2516,7 @@ class GeminiPlatformView(
         }
 
         webView.loadUrl(initialUrl)
+        reportUrl(initialUrl)
     }
 
     fun loadUrl(url: String) {

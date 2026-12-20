@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/build_monitor_manager.dart';
@@ -19,6 +20,253 @@ class GeminiScreen extends StatefulWidget {
 
 class _GeminiScreenState extends State<GeminiScreen> {
   String _selectedRepo = '';
+  String _currentUrl = 'https://gemini.google.com/app';
+  Timer? _urlSyncTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.nativeBridge.onGeminiUrlChanged = (url) {
+      if (!mounted) return;
+      final trimmed = url.trim();
+      if (trimmed.isNotEmpty && trimmed != _currentUrl) {
+        setState(() => _currentUrl = trimmed);
+      }
+    };
+    _syncCurrentUrl();
+    _urlSyncTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      _syncCurrentUrl();
+    });
+  }
+
+  @override
+  void dispose() {
+    _urlSyncTimer?.cancel();
+    widget.nativeBridge.onGeminiUrlChanged = null;
+    super.dispose();
+  }
+
+  Future<void> _syncCurrentUrl() async {
+    final url = await widget.nativeBridge.getGeminiTabUrl();
+    if (!mounted) return;
+    final trimmed = (url ?? '').trim();
+    if (trimmed.isNotEmpty && trimmed != _currentUrl) {
+      setState(() => _currentUrl = trimmed);
+    }
+  }
+
+  String _normalizeUrl(String url) {
+    final trimmed = url.trim();
+    final noHash = trimmed.split('#').first;
+    final noQuery = noHash.split('?').first;
+    return noQuery.replaceFirst(RegExp(r'/+$'), '').toLowerCase();
+  }
+
+  String? _matchedRepoForUrl(String url) {
+    final norm = _normalizeUrl(url);
+    if (norm.isEmpty) return null;
+    for (final repo in widget.monitor.configuredGeminiRepos) {
+      final saved = widget.monitor.geminiChatUrlFor(repo);
+      if (saved != null && _normalizeUrl(saved) == norm) {
+        return repo;
+      }
+    }
+    return null;
+  }
+
+  bool _isSpecificGeminiChatUrl(String url) {
+    final lower = _normalizeUrl(url);
+    if (!lower.contains('gemini.google.com')) return false;
+    final appIdx = lower.indexOf('/app/');
+    if (appIdx >= 0 && lower.length > appIdx + 5) return true;
+    final gemIdx = lower.indexOf('/gem/');
+    if (gemIdx >= 0 && lower.length > gemIdx + 5) return true;
+    return false;
+  }
+
+  String _shortUrlLabel(String url) {
+    return url
+        .trim()
+        .replaceFirst(RegExp(r'^https?://'), '')
+        .replaceFirst(RegExp(r'^www\.'), '');
+  }
+
+  Future<void> _copyCurrentUrl() async {
+    await Clipboard.setData(ClipboardData(text: _currentUrl));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Đã copy link: ${_shortUrlLabel(_currentUrl)}'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _showAttachProjectSheet() async {
+    await _syncCurrentUrl();
+    if (!mounted) return;
+
+    final current = _currentUrl.trim();
+    final isSpecific = _isSpecificGeminiChatUrl(current);
+    final repos = [...widget.monitor.watchedRepos]
+      ..sort((a, b) => widget.monitor
+          .displayNameFor(a)
+          .toLowerCase()
+          .compareTo(widget.monitor.displayNameFor(b).toLowerCase()));
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: isDark ? const Color(0xFF0F172A) : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                const Text(
+                  'Gắn khung chat đang mở cho dự án',
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    current,
+                    style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (!isSpecific) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.45)),
+                    ),
+                    child: const Text(
+                      'Bạn đang ở Trang chủ Gemini. Hãy bấm vào 1 cuộc trò chuyện cụ thể trước rồi bấm Gắn dự án để app gửi lỗi vào đúng đoạn chat đó.',
+                      style: TextStyle(fontSize: 11.5, color: Color(0xFFF59E0B)),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                if (repos.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 18),
+                    child: Text(
+                      'Chưa có dự án nào được tải từ GitHub. Hãy vào tab Dự án để tải danh sách trước.',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.of(sheetCtx).size.height * 0.48,
+                    ),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: repos.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (_, idx) {
+                        final repo = repos[idx];
+                        final displayName = widget.monitor.displayNameFor(repo);
+                        final existingUrl = widget.monitor.geminiChatUrlFor(repo);
+                        final isSame = existingUrl != null &&
+                            _normalizeUrl(existingUrl) == _normalizeUrl(current);
+
+                        return ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                          leading: Icon(
+                            isSame
+                                ? Icons.verified_rounded
+                                : (existingUrl != null
+                                    ? Icons.chat_bubble_outline_rounded
+                                    : Icons.add_link_rounded),
+                            color: isSame
+                                ? const Color(0xFF22C55E)
+                                : (existingUrl != null
+                                    ? const Color(0xFF38BDF8)
+                                    : Theme.of(sheetCtx).colorScheme.outline),
+                            size: 20,
+                          ),
+                          title: Text(
+                            displayName,
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            isSame
+                                ? 'Đang gắn đúng khung chat này'
+                                : (existingUrl != null
+                                    ? 'Đã có link khác • Chạm để thay bằng chat này'
+                                    : repo),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: isSame
+                                  ? const Color(0xFF22C55E)
+                                  : Theme.of(sheetCtx).colorScheme.outline,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () async {
+                            await widget.monitor.setRepoGeminiChatUrl(repo, current);
+                            if (mounted) {
+                              setState(() => _selectedRepo = repo);
+                            }
+                            if (sheetCtx.mounted) {
+                              Navigator.of(sheetCtx).pop();
+                            }
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Đã gắn khung chat này cho $displayName'),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -28,6 +276,8 @@ class _GeminiScreenState extends State<GeminiScreen> {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final configuredRepos = widget.monitor.configuredGeminiRepos;
         final autoFix = widget.monitor.autoFixWithGemini;
+        final matchedRepo = _matchedRepoForUrl(_currentUrl);
+        final isSpecificChat = _isSpecificGeminiChatUrl(_currentUrl);
 
         return Column(
           children: [
@@ -109,6 +359,110 @@ class _GeminiScreenState extends State<GeminiScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 5),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF0F172A) : Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: matchedRepo != null
+                            ? const Color(0xFF22C55E).withValues(alpha: 0.55)
+                            : (isSpecificChat
+                                ? const Color(0xFF38BDF8).withValues(alpha: 0.45)
+                                : (isDark
+                                    ? const Color(0xFF334155)
+                                    : const Color(0xFFCBD5E1))),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          matchedRepo != null
+                              ? Icons.verified_rounded
+                              : (isSpecificChat
+                                  ? Icons.link_rounded
+                                  : Icons.public_rounded),
+                          size: 16,
+                          color: matchedRepo != null
+                              ? const Color(0xFF22C55E)
+                              : (isSpecificChat
+                                  ? const Color(0xFF38BDF8)
+                                  : Theme.of(context).colorScheme.outline),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: InkWell(
+                            onTap: _copyCurrentUrl,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  _shortUrlLabel(_currentUrl),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontFamily: 'monospace',
+                                    color: isDark
+                                        ? const Color(0xFFCBD5E1)
+                                        : const Color(0xFF334155),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (matchedRepo != null)
+                                  Text(
+                                    'Đã gắn: ${widget.monitor.displayNameFor(matchedRepo)}',
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF22C55E),
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: _copyCurrentUrl,
+                          child: const Padding(
+                            padding: EdgeInsets.all(5),
+                            child: Icon(Icons.copy_rounded, size: 15),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        SizedBox(
+                          height: 26,
+                          child: FilledButton.tonal(
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              backgroundColor: matchedRepo != null
+                                  ? const Color(0xFF22C55E).withValues(alpha: 0.18)
+                                  : (isSpecificChat
+                                      ? const Color(0xFF2563EB)
+                                      : null),
+                              foregroundColor: matchedRepo != null
+                                  ? const Color(0xFF22C55E)
+                                  : (isSpecificChat ? Colors.white : null),
+                            ),
+                            onPressed: _showAttachProjectSheet,
+                            child: Text(
+                              matchedRepo != null ? 'Đổi dự án' : 'Gắn dự án',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                   if (configuredRepos.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     SizedBox(
@@ -124,7 +478,10 @@ class _GeminiScreenState extends State<GeminiScreen> {
                               padding: const EdgeInsets.symmetric(horizontal: 6),
                               label: const Text('Trang chủ', style: TextStyle(fontSize: 11.5)),
                               onPressed: () {
-                                setState(() => _selectedRepo = '');
+                                setState(() {
+                                  _selectedRepo = '';
+                                  _currentUrl = 'https://gemini.google.com/app';
+                                });
                                 widget.nativeBridge.loadGeminiTabUrl('https://gemini.google.com/app');
                               },
                             );
@@ -132,14 +489,18 @@ class _GeminiScreenState extends State<GeminiScreen> {
                           final repoFull = configuredRepos[index - 1];
                           final name = widget.monitor.displayNameFor(repoFull);
                           final url = widget.monitor.geminiChatUrlFor(repoFull) ?? '';
-                          final active = _selectedRepo == repoFull;
+                          final active =
+                              matchedRepo == repoFull || (_selectedRepo == repoFull && matchedRepo == null);
                           return ChoiceChip(
                             selected: active,
                             visualDensity: VisualDensity.compact,
                             padding: const EdgeInsets.symmetric(horizontal: 6),
                             label: Text(name, style: const TextStyle(fontSize: 11.5)),
                             onSelected: (_) {
-                              setState(() => _selectedRepo = repoFull);
+                              setState(() {
+                                _selectedRepo = repoFull;
+                                if (url.isNotEmpty) _currentUrl = url;
+                              });
                               if (url.isNotEmpty) {
                                 widget.nativeBridge.loadGeminiTabUrl(url);
                               }
