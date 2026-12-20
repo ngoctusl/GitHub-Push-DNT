@@ -2651,6 +2651,56 @@ class GeminiPlatformView(
         }
         val js = listOf(
             "(function(){",
+            "if (!window.__dntDownloadHooked) {",
+            "  window.__dntDownloadHooked = true;",
+            "  function sendBlobUrl(url, name){",
+            "    try {",
+            "      fetch(url).then(function(r){ return r.blob(); }).then(function(b){",
+            "        var rd = new FileReader();",
+            "        rd.onloadend = function(){",
+            "          var res = rd.result || '';",
+            "          var idx = res.indexOf(',');",
+            "          var b64 = idx >= 0 ? res.substring(idx + 1) : res;",
+            "          if (window.DntZipBlobBridge && b64) window.DntZipBlobBridge.saveBase64File(name || 'gemini_fix.zip', b64);",
+            "        };",
+            "        rd.readAsDataURL(b);",
+            "      }).catch(function(){});",
+            "    } catch (e) {}",
+            "  }",
+            "  const origAnchorClick = HTMLAnchorElement.prototype.click;",
+            "  HTMLAnchorElement.prototype.click = function(){",
+            "    try {",
+            "      const h = (this.getAttribute('href') || this.href || '').trim();",
+            "      const d = (this.getAttribute('download') || '').trim();",
+            "      if (h.indexOf('blob:') === 0) {",
+            "        sendBlobUrl(h, d || 'gemini_fix.zip');",
+            "        return;",
+            "      }",
+            "      if (d && (h.indexOf('http://') === 0 || h.indexOf('https://') === 0)) {",
+            "        if (window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "          window.DntZipBlobBridge.saveHttpUrl(h, d);",
+            "          return;",
+            "        }",
+            "      }",
+            "    } catch (e) {}",
+            "    return origAnchorClick.apply(this, arguments);",
+            "  };",
+            "  const origOpen = window.open;",
+            "  window.open = function(u){",
+            "    try {",
+            "      const s = String(u || '').trim();",
+            "      const sl = s.toLowerCase();",
+            "      if (sl.indexOf('blob:') === 0) { sendBlobUrl(s, 'gemini_fix.zip'); return null; }",
+            "      if (sl.indexOf('.zip') >= 0 || sl.indexOf('download') >= 0 || sl.indexOf('export') >= 0) {",
+            "        if (window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "          window.DntZipBlobBridge.saveHttpUrl(s, '');",
+            "          return null;",
+            "        }",
+            "      }",
+            "    } catch (e) {}",
+            "    return origOpen.apply(this, arguments);",
+            "  };",
+            "}",
             "if (window.__dntAlwaysZipTimer) { clearInterval(window.__dntAlwaysZipTimer); window.__dntAlwaysZipTimer = null; }",
             "function queryAllDeep(root, sel){",
             "  const res = [];",
@@ -2662,21 +2712,26 @@ class GeminiPlatformView(
             "  walk(root);",
             "  return res;",
             "}",
+            "function isUserPromptArea(el){",
+            "  if (!el || !el.closest) return false;",
+            "  return !!el.closest('rich-textarea, form, input-container, user-query, .user-query-container, code, pre');",
+            "}",
             "function collectZipLinks(){",
             "  const out = [];",
             "  const seen = new Set();",
             "  function pushUnique(el){ if (el && !seen.has(el)) { seen.add(el); out.push(el); } }",
             "  queryAllDeep(document, 'span, div, p, small').forEach(function(leaf){",
             "    if (leaf.children && leaf.children.length > 0) return;",
-            "    if (leaf.closest && leaf.closest('rich-textarea, form, input-container, code, pre')) return;",
+            "    if (isUserPromptArea(leaf)) return;",
             "    const lt = (leaf.textContent || '').trim().toLowerCase();",
-            "    if (lt !== 'zip' && !lt.endsWith('.zip')) return;",
+            "    const isZipLeaf = (lt === 'zip' || lt.endsWith('.zip') || /^zip(\\s|[·•\\-]|$)/i.test(lt) || /^tệp\\s+zip/i.test(lt));",
+            "    if (!isZipLeaf) return;",
             "    let card = leaf.closest ? leaf.closest('button, a[href], [role=\"button\"]') : null;",
             "    if (!card) {",
             "      let p = leaf.parentElement;",
-            "      for (let k = 0; k < 5 && p; k++, p = p.parentElement) {",
+            "      for (let k = 0; k < 6 && p; k++, p = p.parentElement) {",
             "        const pt = ((p.innerText || p.textContent) || '').trim();",
-            "        if (pt.length > 3 && pt.length <= 220) {",
+            "        if (pt.length > 3 && pt.length <= 240) {",
             "          const btn = p.querySelector('button, a[href], [role=\"button\"]');",
             "          if (btn) { card = btn; break; }",
             "          if (p.querySelector('svg, mat-icon')) { card = p; break; }",
@@ -2686,7 +2741,7 @@ class GeminiPlatformView(
             "    if (card) pushUnique(card);",
             "  });",
             "  queryAllDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
-            "    if (el.closest && el.closest('rich-textarea, form, input-container')) return;",
+            "    if (isUserPromptArea(el)) return;",
             "    const h = (el.getAttribute('href') || '').toLowerCase();",
             "    const d = (el.getAttribute('download') || '').toLowerCase();",
             "    const it = ((el.innerText || el.textContent) || '').trim();",
@@ -2695,9 +2750,19 @@ class GeminiPlatformView(
             "    const a = (el.getAttribute('aria-label') || '').toLowerCase();",
             "    const ti = (el.getAttribute('title') || '').toLowerCase();",
             "    if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0 || ti.indexOf('.zip') >= 0) { pushUnique(el); return; }",
-            "    if (it.length > 0 && it.length <= 200 && (itl.indexOf('.zip') >= 0 || /(^|[\\s\\n])zip($|[\\s\\n])/i.test(it) || /[0-9a-z_-]zip$/i.test(tc))) { pushUnique(el); return; }",
+            "    if (it.length > 0 && it.length <= 220 && (itl.indexOf('.zip') >= 0 || /(^|[\\s\\n])zip($|[\\s\\n·•\\-])/i.test(it) || /[0-9a-z_-]zip$/i.test(tc))) { pushUnique(el); return; }",
             "  });",
             "  return out;",
+            "}",
+            "function pickBestClickTarget(el){",
+            "  if (!el || !el.querySelectorAll) return el;",
+            "  const btns = el.querySelectorAll('button, a[href], [role=\"button\"]');",
+            "  for (let i = 0; i < btns.length; i++) {",
+            "    const b = btns[i];",
+            "    const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '')).toLowerCase();",
+            "    if (lbl.indexOf('download') >= 0 || lbl.indexOf('tải') >= 0 || lbl.indexOf('save') >= 0) return b;",
+            "  }",
+            "  return btns.length > 0 ? btns[0] : el;",
             "}",
             "function keyOf(el){",
             "  const h = (el.getAttribute('href') || '').trim();",
@@ -2745,14 +2810,19 @@ class GeminiPlatformView(
             "      if (window.DntZipBlobBridge && window.DntZipBlobBridge.notifyAutoClick) { window.DntZipBlobBridge.notifyAutoClick(label); }",
             "      setTimeout(function(){",
             "        try {",
-            "          const innerBtn = el.querySelector && el.querySelector('button, a[href], [role=\"button\"]');",
-            "          dispatchRealClick(innerBtn || el);",
+            "          const target = pickBestClickTarget(el);",
+            "          const href = (target.getAttribute && target.getAttribute('href') || '').trim();",
+            "          if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "            window.DntZipBlobBridge.saveHttpUrl(href, '');",
+            "          } else {",
+            "            dispatchRealClick(target);",
+            "          }",
             "        } catch (e) {}",
-            "      }, 1100);",
+            "      }, 900);",
             "      break;",
             "    }",
             "  }",
-            "}, 2000);",
+            "}, 1800);",
             "})();"
         ).joinToString("\n")
         webView.evaluateJavascript(js, null)
@@ -2971,6 +3041,9 @@ object GeminiBackgroundWorker {
         onBlobSaved: (() -> Unit)? = null
     ) {
         val rawName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            .trim()
+            .ifEmpty { "gemini_fix_${System.currentTimeMillis()}.zip" }
         val fileName = if ((mimeType ?: "").contains("zip", ignoreCase = true) && !rawName.lowercase().endsWith(".zip")) {
             "$rawName.zip"
         } else {
@@ -3024,6 +3097,35 @@ object GeminiBackgroundWorker {
                 val bytes = Base64.decode(base64Data, Base64.DEFAULT)
                 outFile.writeBytes(bytes)
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                onSaved?.invoke()
+            } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun saveHttpUrl(url: String, suggestedName: String) {
+            try {
+                val u = url.trim()
+                if (u.isEmpty() || u.startsWith("javascript:", ignoreCase = true)) return
+                val clean = suggestedName.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim()
+                val fileName = if (clean.isNotEmpty()) {
+                    if (clean.lowercase().endsWith(".zip")) clean else "$clean.zip"
+                } else {
+                    URLUtil.guessFileName(u, null, "application/zip")
+                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        .ifEmpty { "gemini_fix_${System.currentTimeMillis()}.zip" }
+                }
+                val req = DownloadManager.Request(Uri.parse(u)).apply {
+                    setMimeType("application/zip")
+                    val cookies = CookieManager.getInstance().getCookie(u)
+                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                    addRequestHeader("User-Agent", CHROME_MOBILE_UA)
+                    setTitle(fileName)
+                    setDescription("Gemini • Đang tải về Download/...")
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                }
+                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.enqueue(req)
                 onSaved?.invoke()
             } catch (_: Exception) {}
         }
