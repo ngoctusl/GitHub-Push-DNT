@@ -483,15 +483,22 @@ class BuildMonitorService : Service() {
                 childBuilder
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setOnlyAlertOnce(false)
             }
 
             val built = childBuilder.build()
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.cancel(NOTIF_ID_HEADSUP)
+            if (!silentUpdate) {
+                // Cancel prior silent CHANNEL_PROGRESS card so Android 14 / HyperOS fires a fresh heads-up banner + sound
+                try { manager.cancel(id) } catch (_: Exception) {}
+            }
             manager.notify(id, built)
             return built
         }
 
+        @Volatile
+        var currentForegroundNotifId: Int = -1
         val notifStartTimes = HashMap<Int, Long>()
         @Volatile
         var lastSummarySignature: String = ""
@@ -869,13 +876,14 @@ class BuildMonitorService : Service() {
         return list
     }
 
-    private fun stopForegroundCleanly() {
+    private fun stopForegroundCleanly(removeNotif: Boolean = false) {
+        currentForegroundNotifId = -1
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(Service.STOP_FOREGROUND_DETACH)
+                stopForeground(if (removeNotif) Service.STOP_FOREGROUND_REMOVE else Service.STOP_FOREGROUND_DETACH)
             } else {
                 @Suppress("DEPRECATION")
-                stopForeground(false)
+                stopForeground(removeNotif)
             }
         } catch (_: Exception) {}
         try { stopSelf() } catch (_: Exception) {}
@@ -932,6 +940,7 @@ class BuildMonitorService : Service() {
         }
 
         val remaining = JSONArray()
+        val completedAlerts = mutableListOf<Triple<Int, Triple<String, String, String>, Boolean>>()
         val nowMs = System.currentTimeMillis()
 
         for (obj in runs) {
@@ -948,7 +957,6 @@ class BuildMonitorService : Service() {
 
             val (code, json) = githubGetJson("https://api.github.com/repos/$repoFullName/actions/runs/$runId", token)
             if (code !in 200..299 || json == null) {
-                // Transient network drop: keep polling next tick
                 remaining.put(obj)
                 continue
             }
@@ -967,39 +975,12 @@ class BuildMonitorService : Service() {
                             finalTransition = if (parts.size == 2) "${parts[0].trim()} → $tag" else tag
                         }
                     }
-                    postBuildAlertNotification(
-                        context = this,
-                        id = notifId,
-                        title = displayName,
-                        body = "Hoàn thành • $finalTransition",
-                        status = "success",
-                        openTab = "projects",
-                        progress = -1,
-                        silentUpdate = false
-                    )
+                    completedAlerts.add(Triple(notifId, Triple(displayName, "Hoàn thành • $finalTransition", "success"), false))
                 } else if (conclusion == "cancelled") {
-                    postBuildAlertNotification(
-                        context = this,
-                        id = notifId,
-                        title = displayName,
-                        body = "$transition • Đã hủy build",
-                        status = "cancelled",
-                        openTab = "projects",
-                        progress = -1,
-                        silentUpdate = true
-                    )
+                    completedAlerts.add(Triple(notifId, Triple(displayName, "$transition • Đã hủy build", "cancelled"), true))
                 } else {
                     val reason = if (conclusion.isNotEmpty()) conclusion else "failure"
-                    postBuildAlertNotification(
-                        context = this,
-                        id = notifId,
-                        title = displayName,
-                        body = "$transition • Build bị lỗi ($reason)",
-                        status = "error",
-                        openTab = "projects",
-                        progress = -1,
-                        silentUpdate = false
-                    )
+                    completedAlerts.add(Triple(notifId, Triple(displayName, "$transition • Build bị lỗi ($reason)", "error"), false))
                 }
             } else {
                 lastQueued = (ghStatus == "queued")
@@ -1034,9 +1015,45 @@ class BuildMonitorService : Service() {
         }
 
         saveActiveBuilds(this, token, remaining.toString())
+
+        // Detach/rebind foreground service BEFORE posting completion heads-up alerts so HyperOS pops the banner!
         if (remaining.length() == 0) {
             stopNativePollerLoop()
-            stopForegroundCleanly()
+            stopForegroundCleanly(removeNotif = true)
+        } else if (completedAlerts.any { it.first == currentForegroundNotifId }) {
+            val next = remaining.optJSONObject(0)
+            if (next != null) {
+                val nextId = next.optInt("notifId", NOTIF_ID_SERVICE)
+                val nextNotif = postBuildAlertNotification(
+                    context = this,
+                    id = nextId,
+                    title = next.optString("displayName", "GitHub Push - DNT"),
+                    body = "${next.optInt("percent", 5)}% (${next.optString("elapsedLabel", "0s")}) • ${next.optString("transition", "")}",
+                    status = "building",
+                    openTab = "projects",
+                    progress = next.optInt("percent", 5),
+                    silentUpdate = true
+                )
+                currentForegroundNotifId = nextId
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(nextId, nextNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                } else {
+                    startForeground(nextId, nextNotif)
+                }
+            }
+        }
+
+        for ((alertId, info, silent) in completedAlerts) {
+            postBuildAlertNotification(
+                context = this,
+                id = alertId,
+                title = info.first,
+                body = info.second,
+                status = info.third,
+                openTab = "projects",
+                progress = -1,
+                silentUpdate = silent
+            )
         }
     }
 
@@ -1082,6 +1099,7 @@ class BuildMonitorService : Service() {
             silentUpdate = true
         )
 
+        currentForegroundNotifId = fgId
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(fgId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
@@ -1620,10 +1638,19 @@ class MainActivity : FlutterActivity() {
             childBuilder
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setOnlyAlertOnce(false)
         }
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.cancel(BuildMonitorService.NOTIF_ID_HEADSUP)
+        if (!silentUpdate) {
+            // If foreground service is holding this notifId on silent CHANNEL_PROGRESS, release it first
+            // and cancel the prior silent card so Android 14 / HyperOS fires a real floating heads-up banner!
+            if (BuildMonitorService.currentForegroundNotifId == id && (status == "success" || status == "error")) {
+                try { stopService(Intent(this, BuildMonitorService::class.java)) } catch (_: Exception) {}
+            }
+            try { manager.cancel(id) } catch (_: Exception) {}
+        }
         manager.notify(id, childBuilder.build())
 
         // Inspect active child notifications in GROUP_KEY_BUILDS
