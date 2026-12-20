@@ -2477,12 +2477,14 @@ import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import org.json.JSONObject
 
-class GeminiPlatformViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+class GeminiPlatformViewFactory(
+    private val activityContext: Context
+) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         val params = args as? Map<*, *>
         val url = (params?.get("url") as? String)?.trim().orEmpty()
             .ifEmpty { "https://gemini.google.com/app" }
-        return GeminiPlatformView(context, url)
+        return GeminiPlatformView(activityContext, url)
     }
 }
 
