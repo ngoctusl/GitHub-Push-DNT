@@ -2477,7 +2477,7 @@ import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import org.json.JSONObject
 
-class GeminiWebViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+class GeminiPlatformViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         val params = args as? Map<*, *>
         val url = (params?.get("url") as? String)?.trim().orEmpty()
