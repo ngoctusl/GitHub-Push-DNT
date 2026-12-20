@@ -9,6 +9,7 @@ import '../services/storage_service.dart';
 import '../services/zip_auto_watcher_service.dart';
 import 'builds_screen.dart';
 import 'push_screen.dart';
+import 'gemini_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -116,7 +117,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _tabIndex = 0;
       }
     } else {
-      _tabIndex = 2;
+      _tabIndex = 3;
     }
 
     if (mounted) {
@@ -220,7 +221,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _currentUser = null;
       _repos = <GitHubRepo>[];
       _selectedRepo = null;
-      _tabIndex = 2;
+      _tabIndex = 3;
     });
   }
 
@@ -380,6 +381,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         monitor: _monitor,
         nativeBridge: _nativeBridge,
         selectedRepo: _selectedRepo,
+        onSwitchToGemini: () => setState(() => _tabIndex = 2),
       ),
       PushScreen(
         api: _api,
@@ -395,6 +397,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onBranchSelected: (b) => setState(() => _selectedBranch = b),
         onRefreshRepos: _loadUserAndRepos,
         onSwitchToBuilds: () => setState(() => _tabIndex = 0),
+      ),
+      GeminiScreen(
+        monitor: _monitor,
+        nativeBridge: _nativeBridge,
       ),
       SettingsScreen(
         currentUser: _currentUser,
@@ -629,6 +635,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 icon: Icon(Icons.cloud_upload_outlined),
                 selectedIcon: Icon(Icons.cloud_upload),
                 label: 'Đẩy lên',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.auto_awesome_outlined),
+                selectedIcon: Icon(Icons.auto_awesome),
+                label: 'Gemini',
               ),
               const NavigationDestination(
                 icon: Icon(Icons.settings_outlined),

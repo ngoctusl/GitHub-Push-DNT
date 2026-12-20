@@ -56,6 +56,14 @@ ANDROID_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/re
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".GeminiWebActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".BuildMonitorService"
             android:enabled="true"
@@ -1234,6 +1242,10 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "com.dnt.github_push_dnt/gemini_webview",
+            GeminiPlatformViewFactory(this)
+        )
         val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         methodChannel = ch
         BuildMonitorService.onNativeBackgroundTick = { reason ->
@@ -1327,6 +1339,46 @@ class MainActivity : FlutterActivity() {
                     } else {
                         val ok = installApkFile(filePath)
                         result.success(ok)
+                    }
+                }
+                "geminiLoadUrl" -> {
+                    val url = call.argument<String>("url") ?: "https://gemini.google.com/app"
+                    GeminiPlatformView.activeInstance?.loadUrl(url)
+                    result.success(true)
+                }
+                "geminiReload" -> {
+                    GeminiPlatformView.activeInstance?.reload()
+                    result.success(true)
+                }
+                "geminiGetCurrentUrl" -> {
+                    result.success(GeminiPlatformView.activeInstance?.currentUrl() ?: "https://gemini.google.com/app")
+                }
+                "geminiSendError" -> {
+                    val url = call.argument<String>("url") ?: "https://gemini.google.com/app"
+                    val prompt = call.argument<String>("prompt") ?: ""
+                    val autoDownloadZip = call.argument<Boolean>("autoDownloadZip") ?: false
+                    val inst = GeminiPlatformView.activeInstance
+                    if (inst != null) {
+                        inst.sendErrorPrompt(url, prompt, autoDownloadZip)
+                        result.success(true)
+                    } else {
+                        result.success(false)
+                    }
+                }
+                "openGeminiWebView" -> {
+                    val url = call.argument<String>("url") ?: "https://gemini.google.com/app"
+                    val prompt = call.argument<String>("prompt") ?: ""
+                    val autoSend = call.argument<Boolean>("autoSend") ?: false
+                    try {
+                        val intent = Intent(this, GeminiWebActivity::class.java).apply {
+                            putExtra(GeminiWebActivity.EXTRA_URL, url)
+                            putExtra(GeminiWebActivity.EXTRA_PROMPT, prompt)
+                            putExtra(GeminiWebActivity.EXTRA_AUTO_SEND, autoSend)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
                     }
                 }
                 "openExternalUrl" -> {
@@ -2047,6 +2099,506 @@ def patch_gradle_groovy(path: str):
     write_text(path, src)
 
 
+GEMINI_WEB_ACTIVITY_KT = r"""package com.dnt.github_push_dnt
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+
+class GeminiWebActivity : Activity() {
+
+    companion object {
+        const val EXTRA_URL = "gemini_url"
+        const val EXTRA_PROMPT = "gemini_prompt"
+        const val EXTRA_AUTO_SEND = "gemini_auto_send"
+        private const val CHROME_MOBILE_UA =
+            "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    }
+
+    private lateinit var webView: WebView
+    private lateinit var progressBar: ProgressBar
+    private var pendingPrompt: String = ""
+    private var autoSendEnabled: Boolean = false
+    private var alreadyAutoSent: Boolean = false
+
+    private fun dp(v: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val targetUrl = (intent.getStringExtra(EXTRA_URL) ?: "https://gemini.google.com/app").trim()
+            .ifEmpty { "https://gemini.google.com/app" }
+        pendingPrompt = intent.getStringExtra(EXTRA_PROMPT) ?: ""
+        autoSendEnabled = intent.getBooleanExtra(EXTRA_AUTO_SEND, false)
+
+        if (pendingPrompt.isNotEmpty()) {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("GitHub Push Error", pendingPrompt))
+            } catch (_: Exception) {}
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            fitsSystemWindows = true
+        }
+
+        // Compact top toolbar
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+
+        val btnClose = makeBarButton("Đóng", "#334155") { finish() }
+        toolbar.addView(btnClose)
+
+        val titleView = TextView(this).apply {
+            text = "Gemini WebView"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 14.5f
+            setPadding(dp(10), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+        }
+        toolbar.addView(titleView)
+
+        if (pendingPrompt.isNotEmpty()) {
+            val btnSendNow = makeBarButton("Gửi lỗi", "#2563EB") {
+                injectAndSendPrompt(pendingPrompt)
+            }
+            toolbar.addView(btnSendNow)
+        }
+
+        val btnChrome = makeBarButton("Chrome", "#0EA5E9") {
+            openCurrentInChrome(targetUrl)
+        }
+        toolbar.addView(btnChrome)
+
+        root.addView(
+            toolbar,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 15
+            visibility = View.VISIBLE
+        }
+        root.addView(
+            progressBar,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3))
+        )
+
+        webView = WebView(this)
+        val settings = webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.databaseEnabled = true
+        settings.allowFileAccess = true
+        settings.loadWithOverviewMode = true
+        settings.useWideViewPort = true
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        settings.userAgentString = CHROME_MOBILE_UA
+
+        val cookieMgr = CookieManager.getInstance()
+        cookieMgr.setAcceptCookie(true)
+        cookieMgr.setAcceptThirdPartyCookies(webView, true)
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                progressBar.progress = newProgress
+                progressBar.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
+            }
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                return false
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                try { CookieManager.getInstance().flush() } catch (_: Exception) {}
+                val u = (url ?: "").lowercase()
+                if (autoSendEnabled && pendingPrompt.isNotEmpty() && !alreadyAutoSent && u.contains("gemini.google.com")) {
+                    alreadyAutoSent = true
+                    injectAndSendPrompt(pendingPrompt)
+                }
+            }
+        }
+
+        // Download ZIPs directly into /sdcard/Download/ with WebView cookies so ZipAutoWatcherService picks them up!
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            try {
+                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                val req = DownloadManager.Request(Uri.parse(url)).apply {
+                    setMimeType(mimeType)
+                    val cookies = CookieManager.getInstance().getCookie(url)
+                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                    addRequestHeader("User-Agent", userAgent ?: CHROME_MOBILE_UA)
+                    setTitle(fileName)
+                    setDescription("Đang tải từ Gemini về Download/...")
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                }
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.enqueue(req)
+                Toast.makeText(this, "Đang tải $fileName vào Download/...", Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {
+                openCurrentInChrome(url)
+            }
+        }
+
+        root.addView(
+            webView,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
+        setContentView(root)
+        webView.loadUrl(targetUrl)
+    }
+
+    private fun makeBarButton(label: String, bgHex: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            setBackgroundColor(Color.parseColor(bgHex))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            minHeight = dp(34)
+            minimumHeight = dp(34)
+            minWidth = 0
+            minimumWidth = 0
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+            lp.marginStart = dp(6)
+            layoutParams = lp
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun injectAndSendPrompt(prompt: String) {
+        val quoted = JSONObject.quote(prompt)
+        val js = listOf(
+            "(function(){",
+            "const promptText = " + quoted + ";",
+            "let attempts = 0;",
+            "function findInput(){",
+            "  return document.querySelector('rich-textarea .ql-editor[contenteditable=\"true\"]')",
+            "    || document.querySelector('.ql-editor[contenteditable=\"true\"]')",
+            "    || document.querySelector('div[role=\"textbox\"][contenteditable=\"true\"]')",
+            "    || document.querySelector('textarea');",
+            "}",
+            "function findSendBtn(){",
+            "  return document.querySelector('button.send-button:not([disabled])')",
+            "    || document.querySelector('button[aria-label*=\"Send\"]:not([disabled])')",
+            "    || document.querySelector('button[aria-label*=\"Gửi\"]:not([disabled])')",
+            "    || document.querySelector('button[data-test-id=\"send-button\"]:not([disabled])');",
+            "}",
+            "const timer = setInterval(function(){",
+            "  attempts++;",
+            "  const el = findInput();",
+            "  if (el) {",
+            "    clearInterval(timer);",
+            "    el.focus();",
+            "    try {",
+            "      document.execCommand('selectAll', false, null);",
+            "      document.execCommand('insertText', false, promptText);",
+            "    } catch (e) { el.textContent = promptText; }",
+            "    el.dispatchEvent(new Event('input', { bubbles: true }));",
+            "    setTimeout(function(){ const btn = findSendBtn(); if (btn) btn.click(); }, 500);",
+            "  } else if (attempts >= 25) { clearInterval(timer); }",
+            "}, 600);",
+            "})();"
+        ).joinToString("\n")
+        webView.evaluateJavascript(js, null)
+        Toast.makeText(this, "Đang tự điền & gửi báo cáo lỗi vào Gemini...", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openCurrentInChrome(fallbackUrl: String) {
+        val urlToOpen = (webView.url ?: fallbackUrl).ifEmpty { fallbackUrl }
+        try {
+            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(urlToOpen)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(browserIntent)
+            if (pendingPrompt.isNotEmpty()) {
+                Toast.makeText(this, "Đã mở Chrome (lỗi đã copy sẵn, chỉ cần Dán & Gửi)", Toast.LENGTH_LONG).show()
+            }
+        } catch (_: Exception) {}
+    }
+
+    override fun onPause() {
+        try { CookieManager.getInstance().flush() } catch (_: Exception) {}
+        super.onPause()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (this::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
+        }
+    }
+}
+"""
+
+GEMINI_PLATFORM_VIEW_KT = r"""package com.dnt.github_push_dnt
+
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
+import org.json.JSONObject
+
+class GeminiPlatformViewFactory(private val appContext: Context) :
+    PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+    override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+        val params = args as? Map<*, *>
+        val initialUrl = (params?.get("url") as? String)?.trim().orEmpty()
+            .ifEmpty { "https://gemini.google.com/app" }
+        return GeminiPlatformView(context, initialUrl)
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+class GeminiPlatformView(
+    private val context: Context,
+    initialUrl: String
+) : PlatformView {
+
+    companion object {
+        @Volatile
+        var activeInstance: GeminiPlatformView? = null
+        private const val CHROME_MOBILE_UA =
+            "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val webView: WebView = WebView(context)
+    private var pendingPrompt: String = ""
+    private var pendingAutoDownload: Boolean = false
+    private var awaitingLoadToSend: Boolean = false
+
+    init {
+        activeInstance = this
+        val settings = webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.databaseEnabled = true
+        settings.allowFileAccess = true
+        settings.loadWithOverviewMode = true
+        settings.useWideViewPort = true
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        settings.userAgentString = CHROME_MOBILE_UA
+
+        val cookieMgr = CookieManager.getInstance()
+        cookieMgr.setAcceptCookie(true)
+        cookieMgr.setAcceptThirdPartyCookies(webView, true)
+
+        webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                return false
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                try { CookieManager.getInstance().flush() } catch (_: Exception) {}
+                val u = (url ?: "").lowercase()
+                if (awaitingLoadToSend && pendingPrompt.isNotEmpty() && u.contains("gemini.google.com")) {
+                    awaitingLoadToSend = false
+                    val p = pendingPrompt
+                    val dl = pendingAutoDownload
+                    pendingPrompt = ""
+                    pendingAutoDownload = false
+                    injectSendAndOptionalZipWatch(p, dl)
+                }
+            }
+        }
+
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            try {
+                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                val req = DownloadManager.Request(Uri.parse(url)).apply {
+                    setMimeType(mimeType)
+                    val cookies = CookieManager.getInstance().getCookie(url)
+                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                    addRequestHeader("User-Agent", userAgent ?: CHROME_MOBILE_UA)
+                    setTitle(fileName)
+                    setDescription("Đang tải từ Gemini về Download/...")
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                }
+                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.enqueue(req)
+                Toast.makeText(context, "Đang tải $fileName vào Download/...", Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {}
+        }
+
+        webView.loadUrl(initialUrl)
+    }
+
+    fun loadUrl(url: String) {
+        mainHandler.post {
+            webView.loadUrl(url)
+        }
+    }
+
+    fun reload() {
+        mainHandler.post {
+            webView.reload()
+        }
+    }
+
+    fun currentUrl(): String = webView.url ?: "https://gemini.google.com/app"
+
+    fun sendErrorPrompt(url: String, prompt: String, autoDownloadZip: Boolean) {
+        mainHandler.post {
+            try {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("GitHub Push Error", prompt))
+            } catch (_: Exception) {}
+
+            val cur = (webView.url ?: "").trim()
+            val target = url.trim().ifEmpty { "https://gemini.google.com/app" }
+            if (cur == target || (cur.isNotEmpty() && target.isNotEmpty() && cur.startsWith(target))) {
+                injectSendAndOptionalZipWatch(prompt, autoDownloadZip)
+            } else {
+                pendingPrompt = prompt
+                pendingAutoDownload = autoDownloadZip
+                awaitingLoadToSend = true
+                webView.loadUrl(target)
+            }
+        }
+    }
+
+    private fun injectSendAndOptionalZipWatch(prompt: String, autoDownloadZip: Boolean) {
+        val quoted = JSONObject.quote(prompt)
+        val watchFlag = if (autoDownloadZip) "true" else "false"
+        val js = listOf(
+            "(function(){",
+            "const promptText = " + quoted + ";",
+            "const autoDl = " + watchFlag + ";",
+            "function collectZipLinks(){",
+            "  const out = [];",
+            "  document.querySelectorAll('a[href], button').forEach(function(el){",
+            "    const h = (el.getAttribute('href') || '').toLowerCase();",
+            "    const t = (el.textContent || '').toLowerCase();",
+            "    const a = (el.getAttribute('aria-label') || '').toLowerCase();",
+            "    if (h.indexOf('.zip') >= 0 || t.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0) out.push(el);",
+            "  });",
+            "  return out;",
+            "}",
+            "const existingCount = collectZipLinks().length;",
+            "let attempts = 0;",
+            "function findInput(){",
+            "  return document.querySelector('rich-textarea .ql-editor[contenteditable=\"true\"]')",
+            "    || document.querySelector('.ql-editor[contenteditable=\"true\"]')",
+            "    || document.querySelector('div[role=\"textbox\"][contenteditable=\"true\"]')",
+            "    || document.querySelector('textarea');",
+            "}",
+            "function findSendBtn(){",
+            "  return document.querySelector('button.send-button:not([disabled])')",
+            "    || document.querySelector('button[aria-label*=\"Send\"]:not([disabled])')",
+            "    || document.querySelector('button[aria-label*=\"Gửi\"]:not([disabled])')",
+            "    || document.querySelector('button[data-test-id=\"send-button\"]:not([disabled])');",
+            "}",
+            "const timer = setInterval(function(){",
+            "  attempts++;",
+            "  const el = findInput();",
+            "  if (el) {",
+            "    clearInterval(timer);",
+            "    el.focus();",
+            "    try {",
+            "      document.execCommand('selectAll', false, null);",
+            "      document.execCommand('insertText', false, promptText);",
+            "    } catch (e) { el.textContent = promptText; }",
+            "    el.dispatchEvent(new Event('input', { bubbles: true }));",
+            "    setTimeout(function(){",
+            "      const btn = findSendBtn();",
+            "      if (btn) btn.click();",
+            "      if (autoDl) {",
+            "        let dlTicks = 0;",
+            "        const dlTimer = setInterval(function(){",
+            "          dlTicks++;",
+            "          const nowLinks = collectZipLinks();",
+            "          if (nowLinks.length > existingCount) {",
+            "            clearInterval(dlTimer);",
+            "            const newest = nowLinks[nowLinks.length - 1];",
+            "            try { newest.click(); } catch (e) {}",
+            "          } else if (dlTicks >= 120) {",
+            "            clearInterval(dlTimer);",
+            "          }",
+            "        }, 2000);",
+            "      }",
+            "    }, 500);",
+            "  } else if (attempts >= 25) { clearInterval(timer); }",
+            "}, 600);",
+            "})();"
+        ).joinToString("\n")
+        webView.evaluateJavascript(js, null)
+        Toast.makeText(context, "Đang gửi báo cáo lỗi vào khung chat Gemini...", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun getView(): View = webView
+
+    override fun dispose() {
+        try { CookieManager.getInstance().flush() } catch (_: Exception) {}
+        if (activeInstance === this) activeInstance = null
+        webView.destroy()
+    }
+}
+"""
+
 def clean_old_kotlin_activities():
     kotlin_root = os.path.join(MAIN_DIR, "kotlin")
     if not os.path.exists(kotlin_root):
@@ -2075,6 +2627,8 @@ def main():
     clean_old_kotlin_activities()
     write_text(os.path.join(KOTLIN_PKG_DIR, "BuildMonitorService.kt"), BUILD_MONITOR_SERVICE_KT)
     write_text(os.path.join(KOTLIN_PKG_DIR, "MainActivity.kt"), MAIN_ACTIVITY_KT)
+    write_text(os.path.join(KOTLIN_PKG_DIR, "GeminiWebActivity.kt"), GEMINI_WEB_ACTIVITY_KT)
+    write_text(os.path.join(KOTLIN_PKG_DIR, "GeminiPlatformView.kt"), GEMINI_PLATFORM_VIEW_KT)
     setup_icons()
     patch_pub_cache_plugins()
     patch_root_gradle_mirror()

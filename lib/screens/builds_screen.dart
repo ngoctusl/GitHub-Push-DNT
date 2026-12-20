@@ -10,6 +10,7 @@ class BuildsScreen extends StatefulWidget {
   final BuildMonitorManager monitor;
   final NativeBridgeService nativeBridge;
   final GitHubRepo? selectedRepo;
+  final VoidCallback? onSwitchToGemini;
 
   const BuildsScreen({
     super.key,
@@ -17,6 +18,7 @@ class BuildsScreen extends StatefulWidget {
     required this.monitor,
     required this.nativeBridge,
     required this.selectedRepo,
+    this.onSwitchToGemini,
   });
 
   @override
@@ -56,56 +58,90 @@ class _BuildsScreenState extends State<BuildsScreen> {
     final currentCustom = widget.monitor.hasCustomDisplayName(repoFullName)
         ? widget.monitor.displayNameFor(repoFullName)
         : originalName;
+    final currentGeminiUrl = widget.monitor.geminiChatUrlFor(repoFullName) ?? '';
     final ctrl = TextEditingController(text: currentCustom);
+    final urlCtrl = TextEditingController(text: currentGeminiUrl);
 
-    final result = await showDialog<String?>(
+    final result = await showDialog<Map<String, String>?>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Đổi tên hiển thị dự án'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Tên này sẽ hiện trên thông báo và danh sách dự án.\nTên gốc GitHub: $originalName',
-              style: TextStyle(fontSize: 12.5, color: Theme.of(ctx).colorScheme.outline),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(
-                labelText: 'Tên hiển thị',
-                border: OutlineInputBorder(),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final isShareLink = urlCtrl.text.trim().toLowerCase().contains('share.gemini.google');
+          return AlertDialog(
+            title: const Text('Cấu hình dự án'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Tên gốc GitHub: $originalName',
+                    style: TextStyle(fontSize: 12.5, color: Theme.of(ctx).colorScheme.outline),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: ctrl,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      labelText: 'Tên hiển thị trên thông báo',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: urlCtrl,
+                    onChanged: (_) => setDlgState(() {}),
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: 'Link khung chat Gemini',
+                      hintText: 'https://gemini.google.com/app/...',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    isShareLink
+                        ? 'Lưu ý: link share.gemini.google là bản chỉ đọc — hãy copy link dạng gemini.google.com/app/... từ thanh địa chỉ Chrome để mở đúng khung chat.'
+                        : 'Khi build lỗi, app sẽ mở đúng khung chat này trong Gemini WebView và tự điền + gửi báo cáo lỗi (có nút dự phòng mở Chrome).',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: isShareLink ? const Color(0xFFF59E0B) : Theme.of(ctx).colorScheme.outline,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, ''),
-            child: const Text('Mặc định'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, null),
-            child: const Text('Hủy'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('Lưu'),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, {'name': '', 'url': ''}),
+                child: const Text('Mặc định'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, null),
+                child: const Text('Hủy'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, {
+                  'name': ctrl.text.trim(),
+                  'url': urlCtrl.text.trim(),
+                }),
+                child: const Text('Lưu'),
+              ),
+            ],
+          );
+        },
       ),
     );
 
     if (result == null) return;
-    await widget.monitor.setRepoDisplayName(repoFullName, result);
+    await widget.monitor.setRepoDisplayName(repoFullName, result['name'] ?? '');
+    await widget.monitor.setRepoGeminiChatUrl(repoFullName, result['url'] ?? '');
     if (!mounted) return;
     final shown = widget.monitor.displayNameFor(repoFullName);
+    final hasUrl = widget.monitor.geminiChatUrlFor(repoFullName) != null;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Đã đổi tên hiển thị thành "$shown"'),
+        content: Text(hasUrl ? 'Đã lưu "$shown" & link chat Gemini' : 'Đã lưu cấu hình "$shown"'),
         backgroundColor: const Color(0xFF15803D),
         duration: const Duration(seconds: 3),
       ),
@@ -158,6 +194,25 @@ class _BuildsScreenState extends State<BuildsScreen> {
       );
     } finally {
       if (mounted) setState(() => _copyingOldLinkIds.remove(run.id));
+    }
+  }
+
+  Future<void> _sendErrorToGemini(WorkflowRunInfo run) async {
+    final report = await widget.monitor.fetchFailedRunReport(run);
+    await Clipboard.setData(ClipboardData(text: report.aiReadyPrompt));
+    final chatUrl = widget.monitor.geminiChatUrlFor(run.repoFullName) ?? 'https://gemini.google.com/app';
+    widget.onSwitchToGemini?.call();
+    final ok = await widget.monitor.nativeBridge.sendErrorToGeminiTab(
+      url: chatUrl,
+      prompt: report.aiReadyPrompt,
+      autoDownloadZip: widget.monitor.autoFixWithGemini,
+    );
+    if (!ok) {
+      await widget.monitor.nativeBridge.openGeminiWebView(
+        url: chatUrl,
+        prompt: report.aiReadyPrompt,
+        autoSend: true,
+      );
     }
   }
 
@@ -626,13 +681,16 @@ class _BuildsScreenState extends State<BuildsScreen> {
           ].join(' • ');
 
     Widget? quickAction;
+    final hasGeminiLink = widget.monitor.geminiChatUrlFor(item.repoFullName) != null;
     if (run.isFailure) {
       quickAction = Material(
         color: const Color(0xFFDC2626),
         shape: const CircleBorder(),
         child: InkWell(
           customBorder: const CircleBorder(),
-          onTap: loadingLatestErr ? null : () => _copyErrorForAi(run),
+          onTap: loadingLatestErr
+              ? null
+              : () => hasGeminiLink ? _sendErrorToGemini(run) : _copyErrorForAi(run),
           child: SizedBox(
             width: 34,
             height: 34,
@@ -643,7 +701,11 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       height: 14,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : const Icon(Icons.content_copy_rounded, size: 17, color: Colors.white),
+                  : Icon(
+                      hasGeminiLink ? Icons.send_rounded : Icons.content_copy_rounded,
+                      size: 17,
+                      color: Colors.white,
+                    ),
             ),
           ),
         ),
@@ -752,7 +814,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 if (quickAction != null) ...[
                   const SizedBox(width: 8),
                   Tooltip(
-                    message: run.isFailure ? 'Copy lỗi cho AI' : (run.isCancelled ? 'Chạy lại build' : 'Copy link tải bản mới nhất'),
+                    message: run.isFailure ? (hasGeminiLink ? 'Gửi lỗi tới Gemini' : 'Copy lỗi cho AI') : (run.isCancelled ? 'Chạy lại build' : 'Copy link tải bản mới nhất'),
                     child: quickAction,
                   ),
                 ],
@@ -809,7 +871,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           ),
                           icon: const Icon(Icons.edit_outlined, size: 14),
-                          label: const Text('Đổi tên', style: TextStyle(fontSize: 12)),
+                          label: Text(hasGeminiLink ? 'Cấu hình • Gemini' : 'Đổi tên / Gemini', style: const TextStyle(fontSize: 12)),
                         ),
                       ],
                     ),
@@ -999,26 +1061,46 @@ class _BuildsScreenState extends State<BuildsScreen> {
               ],
             ),
             const SizedBox(height: 6),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: _rerunningIds.contains(r.id) ? null : () => _rerunBuild(r),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  visualDensity: VisualDensity.compact,
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: loadingLog ? null : () => _sendErrorToGemini(r),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: const Icon(Icons.auto_awesome_rounded, size: 15),
+                    label: const Text(
+                      'Gửi tới Gemini',
+                      style: TextStyle(fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ),
-                icon: _rerunningIds.contains(r.id)
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.replay, size: 16),
-                label: Text(
-                  _rerunningIds.contains(r.id) ? 'Đang gửi lệnh chạy lại...' : 'Chạy lại (Re-run)',
-                  style: const TextStyle(fontSize: 12.5),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _rerunningIds.contains(r.id) ? null : () => _rerunBuild(r),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: _rerunningIds.contains(r.id)
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.replay, size: 15),
+                    label: Text(
+                      _rerunningIds.contains(r.id) ? 'Đang chạy lại...' : 'Chạy lại',
+                      style: const TextStyle(fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ],
         ],

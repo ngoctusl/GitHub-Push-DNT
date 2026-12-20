@@ -996,6 +996,48 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
               children: [
                 Row(
                   children: [
+                    Icon(Icons.auto_awesome_rounded, color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Gemini WebView (Gửi lỗi tự động)',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Đăng nhập sẵn tài khoản Google trên Gemini WebView. Khi build lỗi, app sẽ tự mở đúng link chat của dự án, tự điền + gửi log lỗi và tải trực tiếp file ZIP sửa lỗi vào Download/. Nếu Google chặn đăng nhập trong WebView, bấm nút Chrome ở góc trên để mở nhanh (lỗi đã copy sẵn).',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                AnimatedBuilder(
+                  animation: widget.monitor,
+                  builder: (context, _) => SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Tự gửi lỗi & tải ZIP mới', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: const Text('Tự động gửi báo cáo lỗi vào khung chat Gemini của dự án và tải file ZIP trả về (tối đa 2 lần liên tiếp).', style: TextStyle(fontSize: 11.5)),
+                    value: widget.monitor.autoFixWithGemini,
+                    onChanged: (v) => widget.monitor.setAutoFixWithGemini(v),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
                     Icon(Icons.wifi_tethering_rounded, color: Theme.of(context).colorScheme.primary),
                     const SizedBox(width: 8),
                     const Expanded(

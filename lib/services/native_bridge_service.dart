@@ -174,6 +174,60 @@ class NativeBridgeService {
     }
   }
 
+  Future<bool> openGeminiWebView({
+    required String url,
+    String? prompt,
+    bool autoSend = false,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openGeminiWebView', {
+        'url': url,
+        'prompt': prompt ?? '',
+        'autoSend': autoSend,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> loadGeminiTabUrl(String url) async {
+    try {
+      await _channel.invokeMethod('geminiLoadUrl', {'url': url});
+    } catch (_) {}
+  }
+
+  Future<void> reloadGeminiTab() async {
+    try {
+      await _channel.invokeMethod('geminiReload');
+    } catch (_) {}
+  }
+
+  Future<String?> getGeminiTabUrl() async {
+    try {
+      return await _channel.invokeMethod<String>('geminiGetCurrentUrl');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> sendErrorToGeminiTab({
+    required String url,
+    required String prompt,
+    bool autoDownloadZip = false,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('geminiSendError', {
+        'url': url,
+        'prompt': prompt,
+        'autoDownloadZip': autoDownloadZip,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> openExternalUrl(String url) async {
     try {
       final res = await _channel.invokeMethod<bool>('openExternalUrl', {

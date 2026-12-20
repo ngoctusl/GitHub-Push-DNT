@@ -39,6 +39,9 @@ class BuildMonitorManager extends ChangeNotifier {
   final Map<String, ReleaseInfo?> _latestReleaseByRepo = <String, ReleaseInfo?>{};
   final Map<String, List<ReleaseInfo>> _releasesByRepo = <String, List<ReleaseInfo>>{};
   Map<String, String> _displayNames = <String, String>{};
+  Map<String, String> _geminiUrls = <String, String>{};
+  bool _autoFixWithGemini = false;
+  final Map<String, int> _autoFixAttempts = <String, int>{};
   final Map<String, int> _lastPushedFilesByRepo = <String, int>{};
   final Map<int, FailedRunReport> _failedReports = <int, FailedRunReport>{};
   final Set<int> _loadingReportIds = <int>{};
@@ -101,6 +104,33 @@ class BuildMonitorManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  String? geminiChatUrlFor(String repoFullName) {
+    final url = _geminiUrls[repoFullName]?.trim();
+    return (url != null && url.isNotEmpty) ? url : null;
+  }
+
+  Future<void> setRepoGeminiChatUrl(String repoFullName, String newUrl) async {
+    final trimmed = newUrl.trim();
+    if (trimmed.isEmpty) {
+      _geminiUrls.remove(repoFullName);
+    } else {
+      _geminiUrls[repoFullName] = trimmed;
+    }
+    await storage.saveRepoGeminiUrls(_geminiUrls);
+    notifyListeners();
+  }
+
+  List<String> get configuredGeminiRepos =>
+      _geminiUrls.entries.where((e) => e.value.trim().isNotEmpty).map((e) => e.key).toList();
+
+  bool get autoFixWithGemini => _autoFixWithGemini;
+
+  Future<void> setAutoFixWithGemini(bool enabled) async {
+    _autoFixWithGemini = enabled;
+    await storage.saveGeminiAutoFixEnabled(enabled);
+    notifyListeners();
+  }
+
   /// Lazily fetches and caches recent GitHub Releases to resolve download links for older builds.
   Future<ReleaseAssetInfo?> findDownloadAssetForRun(WorkflowRunInfo run) async {
     final parts = run.repoFullName.split('/');
@@ -153,6 +183,8 @@ class BuildMonitorManager extends ChangeNotifier {
   Future<void> init() async {
     _notifiedKeys = await storage.getNotifiedRunKeys();
     _displayNames = await storage.getRepoDisplayNames();
+    _geminiUrls = await storage.getRepoGeminiUrls();
+    _autoFixWithGemini = await storage.getGeminiAutoFixEnabled();
     _pollSeconds = await storage.getPollSeconds();
     if (_watchedRepos.isEmpty) {
       _watchedRepos = await storage.getWatchedRepos();
@@ -530,6 +562,7 @@ class BuildMonitorManager extends ChangeNotifier {
             );
           } else if (latest.isSuccess) {
             _lastPushedFilesByRepo.remove(fullName);
+            _autoFixAttempts.remove(fullName);
             final rel = await api.getLatestRelease(owner, repo);
             _latestReleaseByRepo[fullName] = rel;
             final newVer = (rel != null && rel.tagName.isNotEmpty)
@@ -578,6 +611,16 @@ class BuildMonitorManager extends ChangeNotifier {
               isError: true,
               openTab: 'projects',
             );
+            final chatUrl = geminiChatUrlFor(fullName);
+            final tries = _autoFixAttempts[fullName] ?? 0;
+            if (_autoFixWithGemini && chatUrl != null && tries < 2) {
+              _autoFixAttempts[fullName] = tries + 1;
+              await nativeBridge.sendErrorToGeminiTab(
+                url: chatUrl,
+                prompt: report.aiReadyPrompt,
+                autoDownloadZip: true,
+              );
+            }
           }
         }
       }
