@@ -938,6 +938,114 @@ class BuildMonitorService : Service() {
         }
     }
 
+    private fun githubGetJsonArray(urlStr: String, token: String): Pair<Int, JSONArray?> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("User-Agent", "GitHub-Push-DNT-Android")
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                Pair(code, JSONArray(body))
+            } else {
+                Pair(code, null)
+            }
+        } catch (_: Exception) {
+            Pair(-1, null)
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun githubDelete(urlStr: String, token: String): Int {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("User-Agent", "GitHub-Push-DNT-Android")
+            }
+            conn.responseCode
+        } catch (_: Exception) {
+            -1
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun pruneOldReleasesBackground(repoFullName: String, token: String, keepCount: Int) {
+        if (keepCount < 1) return
+        try {
+            val (code, arr) = githubGetJsonArray("https://api.github.com/repos/$repoFullName/releases?per_page=100", token)
+            if (code !in 200..299 || arr == null) return
+            val list = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optBoolean("draft", false)) continue
+                if (item.optLong("id", 0L) > 0L) list.add(item)
+            }
+            list.sortByDescending { it.optString("published_at", "").ifEmpty { it.optString("created_at", "") } }
+            if (list.size <= keepCount) return
+            for (rel in list.subList(keepCount, list.size)) {
+                val rid = rel.optLong("id", 0L)
+                val tag = rel.optString("tag_name", "").trim()
+                val delCode = githubDelete("https://api.github.com/repos/$repoFullName/releases/$rid", token)
+                if (delCode in 200..299 && tag.isNotEmpty()) {
+                    val encTag = java.net.URLEncoder.encode(tag, "UTF-8").replace("+", "%20")
+                    githubDelete("https://api.github.com/repos/$repoFullName/git/refs/tags/$encTag", token)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun pruneActionsArtifactsBackground(repoFullName: String, token: String) {
+        try {
+            val failedRunIds = mutableSetOf<Long>()
+            val (rc, runsJson) = githubGetJson("https://api.github.com/repos/$repoFullName/actions/runs?per_page=30", token)
+            if (rc in 200..299 && runsJson != null) {
+                val wfRuns = runsJson.optJSONArray("workflow_runs")
+                if (wfRuns != null) {
+                    for (i in 0 until wfRuns.length()) {
+                        val r = wfRuns.optJSONObject(i) ?: continue
+                        val conc = r.optString("conclusion", "")
+                        if (conc == "failure" || conc == "timed_out" || conc == "action_required") {
+                            val id = r.optLong("id", 0L)
+                            if (id > 0L) failedRunIds.add(id)
+                        }
+                    }
+                }
+            }
+            val (ac, artJson) = githubGetJson("https://api.github.com/repos/$repoFullName/actions/artifacts?per_page=100", token)
+            if (ac !in 200..299 || artJson == null) return
+            val arts = artJson.optJSONArray("artifacts") ?: return
+            for (i in 0 until arts.length()) {
+                val a = arts.optJSONObject(i) ?: continue
+                if (a.optBoolean("expired", false)) continue
+                val id = a.optLong("id", 0L)
+                if (id <= 0L) continue
+                val lower = a.optString("name", "").lowercase()
+                if (lower.contains("error") || lower.contains("log") || lower.contains("crash") ||
+                    lower.contains("fail") || lower.contains("report") || lower.contains("debug") ||
+                    lower.contains("loi")) {
+                    continue
+                }
+                val wfRun = a.optJSONObject("workflow_run")
+                val runId = wfRun?.optLong("id", 0L) ?: 0L
+                if (runId > 0L && failedRunIds.contains(runId)) continue
+                githubDelete("https://api.github.com/repos/$repoFullName/actions/artifacts/$id", token)
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun pollActiveBuildsOnce() {
         val token = loadToken(this)
         val runs = parseActiveRuns(loadActiveRunsJson(this))
@@ -1010,6 +1118,13 @@ class BuildMonitorService : Service() {
                         }
                     }
                     completedAlerts.add(Triple(notifId, Triple(displayName, "Hoàn thành • $finalTransition", "success"), false))
+                    val keepReleases = obj.optInt("keepReleases", 3)
+                    if (keepReleases >= 1) {
+                        pruneOldReleasesBackground(repoFullName, token, keepReleases)
+                    }
+                    if (obj.optBoolean("pruneArtifacts", false)) {
+                        pruneActionsArtifactsBackground(repoFullName, token)
+                    }
                 } else if (conclusion == "cancelled") {
                     completedAlerts.add(Triple(notifId, Triple(displayName, "$transition • Đã hủy build", "cancelled"), true))
                 } else {

@@ -249,18 +249,22 @@ class ReleaseAssetInfo {
 }
 
 class ReleaseInfo {
+  final int id;
   final String tagName;
   final String name;
   final String body;
   final DateTime? publishedAt;
   final List<ReleaseAssetInfo> assets;
+  final bool isDraft;
 
   const ReleaseInfo({
+    this.id = 0,
     required this.tagName,
     required this.name,
     required this.body,
     required this.publishedAt,
     required this.assets,
+    this.isDraft = false,
   });
 
   ReleaseAssetInfo? get apkAsset {
@@ -288,13 +292,17 @@ class ReleaseInfo {
       }
     }
     return ReleaseInfo(
+      id: (json['id'] as num?)?.toInt() ?? 0,
       tagName: (json['tag_name'] ?? '').toString(),
       name: (json['name'] ?? json['tag_name'] ?? '').toString(),
       body: (json['body'] ?? '').toString(),
       publishedAt: json['published_at'] != null
           ? DateTime.tryParse(json['published_at'].toString())
-          : null,
+          : (json['created_at'] != null
+              ? DateTime.tryParse(json['created_at'].toString())
+              : null),
       assets: list,
+      isDraft: json['draft'] == true,
     );
   }
 }

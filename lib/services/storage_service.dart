@@ -31,6 +31,8 @@ class StorageService {
   static const String _keyRepoGeminiUrls = 'dnt_repo_gemini_urls_json';
   static const String _keyGeminiAutoFix = 'dnt_gemini_auto_fix_enabled';
   static const String _keyRepoGeminiAutoDl = 'dnt_repo_gemini_auto_dl_json';
+  static const String _keyRepoKeepReleases = 'dnt_repo_keep_releases_json';
+  static const String _keyRepoPruneArtifacts = 'dnt_repo_prune_artifacts_json';
 
   Future<String?> getToken() async {
     final prefs = await _prefs();
@@ -315,5 +317,46 @@ class StorageService {
   Future<void> saveRepoGeminiAutoDownloadMap(Map<String, bool> map) async {
     final prefs = await _prefs();
     await prefs.setString(_keyRepoGeminiAutoDl, jsonEncode(map));
+  }
+
+  Future<Map<String, int>> getRepoKeepReleasesMap() async {
+    final prefs = await _prefs();
+    final raw = prefs.getString(_keyRepoKeepReleases);
+    if (raw == null || raw.isEmpty) return <String, int>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        final out = <String, int>{};
+        decoded.forEach((k, v) {
+          final parsed = (v is num) ? v.toInt() : int.tryParse(v.toString());
+          if (parsed != null) out[k.toString()] = parsed;
+        });
+        return out;
+      }
+    } catch (_) {}
+    return <String, int>{};
+  }
+
+  Future<void> saveRepoKeepReleasesMap(Map<String, int> map) async {
+    final prefs = await _prefs();
+    await prefs.setString(_keyRepoKeepReleases, jsonEncode(map));
+  }
+
+  Future<Map<String, bool>> getRepoPruneArtifactsMap() async {
+    final prefs = await _prefs();
+    final raw = prefs.getString(_keyRepoPruneArtifacts);
+    if (raw == null || raw.isEmpty) return <String, bool>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v == true));
+      }
+    } catch (_) {}
+    return <String, bool>{};
+  }
+
+  Future<void> saveRepoPruneArtifactsMap(Map<String, bool> map) async {
+    final prefs = await _prefs();
+    await prefs.setString(_keyRepoPruneArtifacts, jsonEncode(map));
   }
 }

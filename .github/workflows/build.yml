@@ -22,6 +22,8 @@ jobs:
   build:
     name: Build & Publish Android (.apk)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -105,6 +107,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: v${{ steps.meta.outputs.version }}
           name: GitHub Push - DNT v${{ steps.meta.outputs.version }}
           make_latest: true
@@ -117,3 +120,31 @@ jobs:
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Keep only 3 latest GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - << 'PY'
+          import json, os, subprocess, urllib.parse
+
+          repo = os.environ["REPO"]
+          raw = subprocess.check_output(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"],
+              text=True,
+          )
+          pages = json.loads(raw)
+          releases = [r for page in pages for r in page if not r.get("draft")]
+          releases.sort(key=lambda r: r.get("published_at") or r.get("created_at") or "", reverse=True)
+          to_delete = releases[3:]
+          print(f"Total releases: {len(releases)}, keeping 3 newest, deleting {len(to_delete)} old release(s).")
+          for rel in to_delete:
+              rid = rel["id"]
+              tag = rel.get("tag_name") or ""
+              print(f"Deleting release {tag} (id={rid})...")
+              subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/{rid}"], check=False)
+              if tag:
+                  encoded = urllib.parse.quote(tag, safe="")
+                  subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/git/refs/tags/{encoded}"], check=False)
+          PY

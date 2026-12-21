@@ -61,6 +61,10 @@ class GitHubApiService {
     return _client.patch(uri, headers: headers ?? _headers, body: body).timeout(timeout ?? _defaultTimeout);
   }
 
+  Future<http.Response> _delete(Uri uri, {Map<String, String>? headers, Duration? timeout}) {
+    return _client.delete(uri, headers: headers ?? _headers).timeout(timeout ?? _defaultTimeout);
+  }
+
   String get token => _token;
 
   void updateToken(String newToken) {
@@ -701,9 +705,9 @@ class GitHubApiService {
     return ReleaseInfo.fromJson(_decodeBody(res) as Map<String, dynamic>);
   }
 
-  Future<List<ReleaseInfo>> listReleases(String owner, String repo, {int perPage = 15}) async {
+  Future<List<ReleaseInfo>> listReleases(String owner, String repo, {int perPage = 15, int page = 1}) async {
     final res = await _get(
-      Uri.parse('$_baseUrl/repos/$owner/$repo/releases?per_page=$perPage'),
+      Uri.parse('$_baseUrl/repos/$owner/$repo/releases?per_page=$perPage&page=$page'),
       headers: _headers,
     );
     if (res.statusCode == 404) return <ReleaseInfo>[];
@@ -714,6 +718,108 @@ class GitHubApiService {
         .whereType<Map<String, dynamic>>()
         .map(ReleaseInfo.fromJson)
         .toList();
+  }
+
+  /// Keeps only the [keepCount] newest published GitHub Releases (>= 1) and deletes older releases + git tags.
+  Future<int> pruneOldReleases(String owner, String repo, {required int keepCount}) async {
+    if (keepCount < 1) return 0;
+    final all = <ReleaseInfo>[];
+    for (int page = 1; page <= 5; page++) {
+      final batch = await listReleases(owner, repo, perPage: 100, page: page);
+      if (batch.isEmpty) break;
+      all.addAll(batch);
+      if (batch.length < 100) break;
+    }
+    final published = all.where((r) => !r.isDraft && r.id > 0).toList()
+      ..sort((a, b) {
+        final ta = a.publishedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final tb = b.publishedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return tb.compareTo(ta);
+      });
+    if (published.length <= keepCount) return 0;
+
+    int deleted = 0;
+    for (final rel in published.sublist(keepCount)) {
+      try {
+        final delRel = await _delete(
+          Uri.parse('$_baseUrl/repos/$owner/$repo/releases/${rel.id}'),
+          headers: _headers,
+        );
+        if (delRel.statusCode >= 200 && delRel.statusCode < 300) {
+          deleted++;
+          if (rel.tagName.isNotEmpty) {
+            final encodedTag = Uri.encodeComponent(rel.tagName);
+            await _delete(
+              Uri.parse('$_baseUrl/repos/$owner/$repo/git/refs/tags/$encodedTag'),
+              headers: _headers,
+            );
+          }
+        }
+      } catch (_) {}
+    }
+    return deleted;
+  }
+
+  static bool _isErrorArtifactName(String name) {
+    final lower = name.toLowerCase();
+    return lower.contains('error') ||
+        lower.contains('log') ||
+        lower.contains('crash') ||
+        lower.contains('fail') ||
+        lower.contains('report') ||
+        lower.contains('debug') ||
+        lower.contains('loi');
+  }
+
+  /// Deletes uploaded GitHub Actions artifacts to reclaim storage quota while preserving
+  /// any error/log artifacts and artifacts belonging to failed runs in [preserveRunIds].
+  Future<({int deletedCount, int freedBytes})> pruneActionsArtifacts(
+    String owner,
+    String repo, {
+    Set<int> preserveRunIds = const <int>{},
+  }) async {
+    int deletedCount = 0;
+    int freedBytes = 0;
+    for (int page = 1; page <= 5; page++) {
+      final res = await _get(
+        Uri.parse('$_baseUrl/repos/$owner/$repo/actions/artifacts?per_page=100&page=$page'),
+        headers: _headers,
+      );
+      if (res.statusCode == 404) break;
+      _ensureOk(res);
+      final data = _decodeBody(res);
+      if (data is! Map<String, dynamic>) break;
+      final list = data['artifacts'];
+      if (list is! List || list.isEmpty) break;
+
+      for (final item in list) {
+        if (item is! Map<String, dynamic>) continue;
+        if (item['expired'] == true) continue;
+        final id = (item['id'] as num?)?.toInt() ?? 0;
+        if (id <= 0) continue;
+        final name = (item['name'] ?? '').toString();
+        if (_isErrorArtifactName(name)) continue;
+        final wfRun = item['workflow_run'];
+        final runId = (wfRun is Map<String, dynamic>)
+            ? ((wfRun['id'] as num?)?.toInt() ?? 0)
+            : 0;
+        if (runId > 0 && preserveRunIds.contains(runId)) continue;
+
+        final sizeBytes = (item['size_in_bytes'] as num?)?.toInt() ?? 0;
+        try {
+          final del = await _delete(
+            Uri.parse('$_baseUrl/repos/$owner/$repo/actions/artifacts/$id'),
+            headers: _headers,
+          );
+          if (del.statusCode >= 200 && del.statusCode < 300) {
+            deletedCount++;
+            freedBytes += sizeBytes;
+          }
+        } catch (_) {}
+      }
+      if (list.length < 100) break;
+    }
+    return (deletedCount: deletedCount, freedBytes: freedBytes);
   }
 
   Future<String> downloadFileToCache({

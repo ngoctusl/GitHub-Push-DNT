@@ -40,6 +40,8 @@ class BuildMonitorManager extends ChangeNotifier {
   final Map<String, List<ReleaseInfo>> _releasesByRepo = <String, List<ReleaseInfo>>{};
   Map<String, String> _displayNames = <String, String>{};
   Map<String, String> _geminiUrls = <String, String>{};
+  Map<String, int> _keepReleasesByRepo = <String, int>{};
+  Map<String, bool> _pruneArtifactsByRepo = <String, bool>{};
   bool _autoFixWithGemini = false;
   final Map<String, int> _autoFixAttempts = <String, int>{};
   final Set<int> _autoFixDispatchedRunIds = <int>{};
@@ -127,6 +129,64 @@ class BuildMonitorManager extends ChangeNotifier {
   List<String> get configuredGeminiRepos =>
       _geminiUrls.entries.where((e) => e.value.trim().isNotEmpty).map((e) => e.key).toList();
 
+  /// Per-repo GitHub Release retention count. Default 3; 0 = disabled; >= 1 = keep N newest.
+  int keepReleasesFor(String repoFullName) {
+    final v = _keepReleasesByRepo[repoFullName];
+    if (v == null) return 3;
+    return v <= 0 ? 0 : v.clamp(1, 50);
+  }
+
+  Future<void> setRepoKeepReleases(String repoFullName, int count) async {
+    final safe = count <= 0 ? 0 : count.clamp(1, 50);
+    if (safe == 3) {
+      _keepReleasesByRepo.remove(repoFullName);
+    } else {
+      _keepReleasesByRepo[repoFullName] = safe;
+    }
+    await storage.saveRepoKeepReleasesMap(_keepReleasesByRepo);
+    notifyListeners();
+    if (activeRunningCount > 0) {
+      await _syncForegroundServiceState();
+    }
+  }
+
+  /// Whether to auto-delete uploaded GitHub Actions artifacts (preserving error/log artifacts) after build.
+  bool pruneArtifactsFor(String repoFullName) => _pruneArtifactsByRepo[repoFullName] == true;
+
+  Future<void> setRepoPruneArtifacts(String repoFullName, bool enabled) async {
+    if (!enabled) {
+      _pruneArtifactsByRepo.remove(repoFullName);
+    } else {
+      _pruneArtifactsByRepo[repoFullName] = true;
+    }
+    await storage.saveRepoPruneArtifactsMap(_pruneArtifactsByRepo);
+    notifyListeners();
+    if (activeRunningCount > 0) {
+      await _syncForegroundServiceState();
+    }
+  }
+
+  Future<int> pruneRepoReleasesNow(String repoFullName, {int? overrideKeep}) async {
+    final parts = repoFullName.split('/');
+    if (parts.length != 2 || !api.hasToken) return 0;
+    final keep = overrideKeep ?? keepReleasesFor(repoFullName);
+    if (keep < 1) return 0;
+    final deleted = await api.pruneOldReleases(parts[0], parts[1], keepCount: keep);
+    if (deleted > 0) {
+      _releasesByRepo.remove(repoFullName);
+      notifyListeners();
+    }
+    return deleted;
+  }
+
+  Future<({int deletedCount, int freedBytes})> pruneRepoArtifactsNow(String repoFullName) async {
+    final parts = repoFullName.split('/');
+    if (parts.length != 2 || !api.hasToken) return (deletedCount: 0, freedBytes: 0);
+    final runs = _runsByRepo[repoFullName] ?? const <WorkflowRunInfo>[];
+    final failedIds = runs.where((r) => r.isFailure).map((r) => r.id).toSet();
+    return api.pruneActionsArtifacts(parts[0], parts[1], preserveRunIds: failedIds);
+  }
+
 
   bool get autoFixWithGemini => _autoFixWithGemini;
 
@@ -192,6 +252,8 @@ class BuildMonitorManager extends ChangeNotifier {
     _notifiedKeys = await storage.getNotifiedRunKeys();
     _displayNames = await storage.getRepoDisplayNames();
     _geminiUrls = await storage.getRepoGeminiUrls();
+    _keepReleasesByRepo = await storage.getRepoKeepReleasesMap();
+    _pruneArtifactsByRepo = await storage.getRepoPruneArtifactsMap();
     _autoFixWithGemini = await storage.getGeminiAutoFixEnabled();
     _pollSeconds = await storage.getPollSeconds();
     if (_watchedRepos.isEmpty) {
@@ -616,6 +678,17 @@ class BuildMonitorManager extends ChangeNotifier {
               openTab: 'projects',
             );
             onRepoBuildSuccess?.call(fullName);
+            // Auto-prune old GitHub Releases & Actions Artifacts per project config
+            final keepRel = keepReleasesFor(fullName);
+            if (keepRel >= 1) {
+              unawaited(pruneRepoReleasesNow(fullName, overrideKeep: keepRel).catchError((_) => 0));
+            }
+            if (pruneArtifactsFor(fullName)) {
+              unawaited(
+                pruneRepoArtifactsNow(fullName)
+                    .catchError((_) => (deletedCount: 0, freedBytes: 0)),
+              );
+            }
           } else if (latest.isCancelled) {
             _lastPushedFilesByRepo.remove(fullName);
             final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
@@ -806,6 +879,8 @@ class BuildMonitorManager extends ChangeNotifier {
         'commitMessage': latest.commitMessage,
         'headBranch': latest.headBranch,
         'headSha': latest.headSha,
+        'keepReleases': keepReleasesFor(fullName),
+        'pruneArtifacts': pruneArtifactsFor(fullName),
       });
     }
 

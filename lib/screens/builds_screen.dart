@@ -59,6 +59,13 @@ class _BuildsScreenState extends State<BuildsScreen> {
         ? widget.monitor.displayNameFor(repoFullName)
         : originalName;
     final currentGeminiUrl = widget.monitor.geminiChatUrlFor(repoFullName) ?? '';
+    final savedKeep = widget.monitor.keepReleasesFor(repoFullName);
+    bool autoPruneReleases = savedKeep >= 1;
+    int keepReleases = savedKeep >= 1 ? savedKeep : 3;
+    bool autoPruneArtifacts = widget.monitor.pruneArtifactsFor(repoFullName);
+    bool cleaningNow = false;
+    String? cleanupFeedback;
+
     final ctrl = TextEditingController(text: currentCustom);
     final urlCtrl = TextEditingController(text: currentGeminiUrl);
 
@@ -67,6 +74,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) {
           final isShareLink = urlCtrl.text.trim().toLowerCase().contains('share.gemini.google');
+          final cs = Theme.of(ctx).colorScheme;
           return AlertDialog(
             title: const Text('Cấu hình dự án'),
             content: SingleChildScrollView(
@@ -76,7 +84,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 children: [
                   Text(
                     'Tên gốc GitHub: $originalName',
-                    style: TextStyle(fontSize: 12.5, color: Theme.of(ctx).colorScheme.outline),
+                    style: TextStyle(fontSize: 12.5, color: cs.outline),
                   ),
                   const SizedBox(height: 12),
                   TextField(
@@ -102,10 +110,194 @@ class _BuildsScreenState extends State<BuildsScreen> {
                   Text(
                     isShareLink
                         ? 'Lưu ý: link share.gemini.google là bản chỉ đọc — hãy copy link dạng gemini.google.com/app/... từ thanh địa chỉ Chrome để mở đúng khung chat.'
-                        : 'Khi build lỗi, app sẽ mở đúng khung chat này trong Gemini WebView và tự điền + gửi báo cáo lỗi (có nút dự phòng mở Chrome).',
+                        : 'Khi build lỗi, app sẽ mở đúng khung chat này trong Gemini WebView và tự điền + gửi báo cáo lỗi.',
                     style: TextStyle(
                       fontSize: 11.5,
-                      color: isShareLink ? const Color(0xFFF59E0B) : Theme.of(ctx).colorScheme.outline,
+                      color: isShareLink ? const Color(0xFFF59E0B) : cs.outline,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.45)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.auto_delete_outlined, size: 17, color: Color(0xFF38BDF8)),
+                            const SizedBox(width: 6),
+                            const Expanded(
+                              child: Text(
+                                'Tự xoá Release cũ khi build xong',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            Switch(
+                              value: autoPruneReleases,
+                              onChanged: (v) => setDlgState(() => autoPruneReleases = v),
+                            ),
+                          ],
+                        ),
+                        if (autoPruneReleases) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Text(
+                                'Giữ lại mới nhất:',
+                                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                              ),
+                              const Spacer(),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                onPressed: keepReleases > 1
+                                    ? () => setDlgState(() => keepReleases--)
+                                    : null,
+                                icon: const Icon(Icons.remove_circle_outline, size: 20),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0EA5E9).withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  '$keepReleases bản',
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF38BDF8),
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                onPressed: keepReleases < 50
+                                    ? () => setDlgState(() => keepReleases++)
+                                    : null,
+                                icon: const Icon(Icons.add_circle_outline, size: 20),
+                              ),
+                            ],
+                          ),
+                          Wrap(
+                            spacing: 6,
+                            children: [1, 2, 3, 5].map((n) {
+                              final selected = keepReleases == n;
+                              return ChoiceChip(
+                                label: Text('$n bản', style: const TextStyle(fontSize: 11.5)),
+                                selected: selected,
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) => setDlgState(() => keepReleases = n),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Icon(Icons.cleaning_services_outlined, size: 17, color: Color(0xFFF59E0B)),
+                            const SizedBox(width: 6),
+                            const Expanded(
+                              child: Text(
+                                'Tự xoá Artifact (trừ lỗi) khi build xong',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            Switch(
+                              value: autoPruneArtifacts,
+                              onChanged: (v) => setDlgState(() => autoPruneArtifacts = v),
+                            ),
+                          ],
+                        ),
+                        Text(
+                          'Xoá sạch file đã up lên upload-artifact để giải phóng bộ nhớ GitHub Actions, tự động giữ lại file/log thông báo lỗi.',
+                          style: TextStyle(fontSize: 11, color: cs.outline),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              ),
+                              onPressed: cleaningNow
+                                  ? null
+                                  : () async {
+                                      setDlgState(() {
+                                        cleaningNow = true;
+                                        cleanupFeedback = null;
+                                      });
+                                      try {
+                                        final delRel = await widget.monitor.pruneRepoReleasesNow(
+                                          repoFullName,
+                                          overrideKeep: keepReleases,
+                                        );
+                                        setDlgState(() {
+                                          cleanupFeedback = delRel > 0
+                                              ? 'Đã xoá $delRel Release cũ (giữ $keepReleases bản mới nhất).'
+                                              : 'Release đã gọn (chỉ có <= $keepReleases bản).';
+                                        });
+                                      } catch (e) {
+                                        setDlgState(() => cleanupFeedback = 'Lỗi dọn Release: $e');
+                                      } finally {
+                                        setDlgState(() => cleaningNow = false);
+                                      }
+                                    },
+                              icon: const Icon(Icons.delete_sweep_outlined, size: 15),
+                              label: Text('Dọn Release ($keepReleases)', style: const TextStyle(fontSize: 11.5)),
+                            ),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              ),
+                              onPressed: cleaningNow
+                                  ? null
+                                  : () async {
+                                      setDlgState(() {
+                                        cleaningNow = true;
+                                        cleanupFeedback = null;
+                                      });
+                                      try {
+                                        final res = await widget.monitor.pruneRepoArtifactsNow(repoFullName);
+                                        final mb = (res.freedBytes / (1024 * 1024)).toStringAsFixed(1);
+                                        setDlgState(() {
+                                          cleanupFeedback = res.deletedCount > 0
+                                              ? 'Đã xoá ${res.deletedCount} Artifact (giải phóng $mb MB, giữ nguyên log lỗi).'
+                                              : 'Không có Artifact nào cần xoá.';
+                                        });
+                                      } catch (e) {
+                                        setDlgState(() => cleanupFeedback = 'Lỗi xoá Artifact: $e');
+                                      } finally {
+                                        setDlgState(() => cleaningNow = false);
+                                      }
+                                    },
+                              icon: const Icon(Icons.cleaning_services_rounded, size: 15),
+                              label: const Text('Xoá Artifact ngay', style: TextStyle(fontSize: 11.5)),
+                            ),
+                          ],
+                        ),
+                        if (cleaningNow)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 6),
+                            child: LinearProgressIndicator(minHeight: 2.5),
+                          ),
+                        if (cleanupFeedback != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              cleanupFeedback!,
+                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF4ADE80)),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ],
@@ -113,7 +305,12 @@ class _BuildsScreenState extends State<BuildsScreen> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(ctx, {'name': '', 'url': ''}),
+                onPressed: () => Navigator.pop(ctx, {
+                  'name': '',
+                  'url': '',
+                  'keepReleases': 3,
+                  'pruneArtifacts': false,
+                }),
                 child: const Text('Mặc định'),
               ),
               TextButton(
@@ -124,6 +321,8 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 onPressed: () => Navigator.pop(ctx, {
                   'name': ctrl.text.trim(),
                   'url': urlCtrl.text.trim(),
+                  'keepReleases': autoPruneReleases ? keepReleases : 0,
+                  'pruneArtifacts': autoPruneArtifacts,
                 }),
                 child: const Text('Lưu'),
               ),
@@ -136,12 +335,23 @@ class _BuildsScreenState extends State<BuildsScreen> {
     if (result == null) return;
     await widget.monitor.setRepoDisplayName(repoFullName, (result['name'] ?? '').toString());
     await widget.monitor.setRepoGeminiChatUrl(repoFullName, (result['url'] ?? '').toString());
+    await widget.monitor.setRepoKeepReleases(repoFullName, (result['keepReleases'] as int?) ?? 3);
+    await widget.monitor.setRepoPruneArtifacts(repoFullName, result['pruneArtifacts'] == true);
     if (!mounted) return;
     final shown = widget.monitor.displayNameFor(repoFullName);
-    final hasUrl = widget.monitor.geminiChatUrlFor(repoFullName) != null;
+    final keepNow = widget.monitor.keepReleasesFor(repoFullName);
+    final artNow = widget.monitor.pruneArtifactsFor(repoFullName);
+    final summary = <String>[
+      if (keepNow >= 1) 'giữ $keepNow Release',
+      if (artNow) 'tự xoá Artifact',
+    ];
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(hasUrl ? 'Đã lưu "$shown" & link chat Gemini' : 'Đã lưu cấu hình "$shown"'),
+        content: Text(
+          summary.isNotEmpty
+              ? 'Đã lưu "$shown" (${summary.join(', ')})'
+              : 'Đã lưu cấu hình "$shown"',
+        ),
         backgroundColor: const Color(0xFF15803D),
         duration: const Duration(seconds: 3),
       ),
