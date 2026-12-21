@@ -2454,23 +2454,17 @@ class GeminiWebActivity : Activity() {
             }
         }
 
-        // Download ZIPs directly into /sdcard/Download/ with WebView cookies so ZipAutoWatcherService picks them up!
+        // Download ZIPs directly into /sdcard/Download/ with per-hop WebView cookies (bypassing broken DownloadManager)
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             try {
-                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                val req = DownloadManager.Request(Uri.parse(url)).apply {
-                    setMimeType(mimeType)
-                    val cookies = CookieManager.getInstance().getCookie(url)
-                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
-                    addRequestHeader("User-Agent", userAgent ?: CHROME_MOBILE_UA)
-                    setTitle(fileName)
-                    setDescription("Đang tải từ Gemini về Download/...")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                }
-                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(req)
-                Toast.makeText(this, "Đang tải $fileName vào Download/...", Toast.LENGTH_LONG).show()
+                GeminiBackgroundWorker.handleBlobOrHttpDownload(
+                    context = applicationContext,
+                    webView = webView,
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimeType
+                )
             } catch (_: Exception) {
                 openCurrentInChrome(url)
             }
@@ -2704,7 +2698,6 @@ class GeminiPlatformView(
                     contentDisposition = contentDisposition,
                     mimeType = mimeType
                 )
-                Toast.makeText(context, "Đang tải tệp từ Gemini vào Download/...", Toast.LENGTH_LONG).show()
             } catch (_: Exception) {}
         }
 
@@ -2975,7 +2968,9 @@ import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
+import android.widget.Toast
 import java.io.File
+import java.io.FileOutputStream
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -2985,6 +2980,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.util.concurrent.Executors
 
 object GeminiBackgroundWorker {
@@ -3021,6 +3017,206 @@ object GeminiBackgroundWorker {
         return true
     }
 
+    private val recentDownloadsLock = Any()
+    private val recentDownloadTimestamps = HashMap<String, Long>()
+    private val downloadExecutor = Executors.newCachedThreadPool()
+
+    private fun shouldStartDownload(url: String): Boolean {
+        val key = url.trim()
+        val now = System.currentTimeMillis()
+        synchronized(recentDownloadsLock) {
+            val prev = recentDownloadTimestamps[key]
+            if (prev != null && (now - prev) < 6_000L) return false
+            recentDownloadTimestamps[key] = now
+            if (recentDownloadTimestamps.size > 40) {
+                recentDownloadTimestamps.entries.removeIf { (now - it.value) > 30_000L }
+            }
+            return true
+        }
+    }
+
+    private fun sanitizeFileName(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.trim()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[/\\\\:*?\"<>|\\r\\n]"), "_")
+            .trim('.')
+            .trim()
+    }
+
+    private fun isGenericDownloadName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.isEmpty() ||
+            lower == "download" ||
+            lower == "download.zip" ||
+            lower == "download.bin" ||
+            lower == "file" ||
+            lower == "file.zip"
+    }
+
+    private fun extractFileNameFromDisposition(disposition: String?): String? {
+        if (disposition.isNullOrBlank()) return null
+        val starIdx = disposition.indexOf("filename*=", ignoreCase = true)
+        if (starIdx >= 0) {
+            var part = disposition.substring(starIdx + 10).substringBefore(';').trim().trim('"', '\'')
+            val qq = part.indexOf("''")
+            if (qq >= 0) part = part.substring(qq + 2)
+            val decoded = try { URLDecoder.decode(part, "UTF-8") } catch (_: Exception) { part }
+            val clean = sanitizeFileName(decoded)
+            if (clean.isNotEmpty()) return clean
+        }
+        val fnIdx = disposition.indexOf("filename=", ignoreCase = true)
+        if (fnIdx >= 0) {
+            val part = disposition.substring(fnIdx + 9).substringBefore(';').trim().trim('"', '\'')
+            val clean = sanitizeFileName(part)
+            if (clean.isNotEmpty()) return clean
+        }
+        return null
+    }
+
+    private fun downloadHttpDirectly(
+        context: Context,
+        url: String,
+        userAgent: String?,
+        initialDisposition: String?,
+        initialMime: String?,
+        suggestedName: String?,
+        onSaved: (() -> Unit)? = null
+    ) {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)) {
+            return
+        }
+        if (!shouldStartDownload(trimmed)) return
+
+        mainHandler.post {
+            Toast.makeText(context, "Đang tải tệp từ Gemini...", Toast.LENGTH_SHORT).show()
+        }
+
+        downloadExecutor.execute {
+            var conn: HttpURLConnection? = null
+            var partFile: File? = null
+            try {
+                var currentUrl = trimmed
+                var responseCode = -1
+                for (hop in 0 until 10) {
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                    val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        requestMethod = "GET"
+                        connectTimeout = 20_000
+                        readTimeout = 60_000
+                        setRequestProperty("User-Agent", userAgent ?: CHROME_MOBILE_UA)
+                        setRequestProperty("Accept", "*/*")
+                        setRequestProperty("Referer", "https://gemini.google.com/")
+                        val cookies = try { CookieManager.getInstance().getCookie(currentUrl) } catch (_: Exception) { null }
+                        if (!cookies.isNullOrEmpty()) {
+                            setRequestProperty("Cookie", cookies)
+                        }
+                    }
+                    conn = c
+                    responseCode = c.responseCode
+                    if (responseCode in listOf(301, 302, 303, 307, 308)) {
+                        val loc = c.getHeaderField("Location")?.trim()
+                        if (loc.isNullOrEmpty()) break
+                        currentUrl = URL(URL(currentUrl), loc).toString()
+                        continue
+                    }
+                    break
+                }
+
+                val activeConn = conn ?: return@execute
+                if (responseCode !in 200..299) {
+                    mainHandler.post {
+                        Toast.makeText(context, "Tải tệp thất bại (HTTP $responseCode)", Toast.LENGTH_LONG).show()
+                    }
+                    return@execute
+                }
+
+                val respMime = (activeConn.contentType ?: initialMime ?: "").lowercase()
+                val respDisp = activeConn.getHeaderField("Content-Disposition")
+                if (respMime.contains("text/html") && respDisp.isNullOrBlank()) {
+                    mainHandler.post {
+                        Toast.makeText(context, "Không tải được tệp (Gemini trả về trang HTML, hãy thử tải lại)", Toast.LENGTH_LONG).show()
+                    }
+                    return@execute
+                }
+
+                val dispName = extractFileNameFromDisposition(respDisp)
+                    ?: extractFileNameFromDisposition(initialDisposition)
+                val cleanSuggested = sanitizeFileName(suggestedName)
+                val guessed = sanitizeFileName(URLUtil.guessFileName(currentUrl, respDisp ?: initialDisposition, respMime))
+
+                var finalName = when {
+                    !dispName.isNullOrEmpty() -> dispName
+                    cleanSuggested.isNotEmpty() && !isGenericDownloadName(cleanSuggested) -> cleanSuggested
+                    guessed.isNotEmpty() && !isGenericDownloadName(guessed) -> guessed
+                    else -> "gemini_file_${System.currentTimeMillis()}.zip"
+                }
+                if (respMime.contains("zip") && !finalName.lowercase().endsWith(".zip")) {
+                    finalName = "$finalName.zip"
+                }
+
+                val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dlDir.exists()) dlDir.mkdirs()
+                val outFile = File(dlDir, finalName)
+                val tmp = File(dlDir, ".dnt_dl_${System.currentTimeMillis()}.part")
+                partFile = tmp
+
+                var totalBytes = 0L
+                activeConn.inputStream.use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            totalBytes += n
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (totalBytes <= 0L) {
+                    try { tmp.delete() } catch (_: Exception) {}
+                    mainHandler.post {
+                        Toast.makeText(context, "Tệp tải về rỗng (0 B)", Toast.LENGTH_LONG).show()
+                    }
+                    return@execute
+                }
+
+                if (outFile.exists()) {
+                    try { outFile.delete() } catch (_: Exception) {}
+                }
+                if (!tmp.renameTo(outFile)) {
+                    tmp.copyTo(outFile, overwrite = true)
+                    try { tmp.delete() } catch (_: Exception) {}
+                }
+                partFile = null
+
+                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                val sizeLabel = if (totalBytes >= 1024L * 1024L) {
+                    String.format("%.2f MB", totalBytes / (1024.0 * 1024.0))
+                } else {
+                    String.format("%.0f KB", totalBytes / 1024.0)
+                }
+                mainHandler.post {
+                    Toast.makeText(context, "Đã tải $finalName ($sizeLabel) vào Download/", Toast.LENGTH_LONG).show()
+                }
+                onSaved?.invoke()
+            } catch (e: Exception) {
+                try { partFile?.delete() } catch (_: Exception) {}
+                mainHandler.post {
+                    Toast.makeText(context, "Lỗi tải tệp: ${e.message ?: "không xác định"}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }
+    }
+
     fun handleBlobOrHttpDownload(
         context: Context,
         webView: WebView,
@@ -3030,10 +3226,9 @@ object GeminiBackgroundWorker {
         mimeType: String?,
         onBlobSaved: (() -> Unit)? = null
     ) {
-        val rawName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            .replace(Regex("[/\\\\:*?\"<>|]"), "_")
-            .trim()
-            .ifEmpty { "gemini_fix_${System.currentTimeMillis()}.zip" }
+        val rawName = extractFileNameFromDisposition(contentDisposition)
+            ?: sanitizeFileName(URLUtil.guessFileName(url, contentDisposition, mimeType))
+                .ifEmpty { "gemini_fix_${System.currentTimeMillis()}.zip" }
         val fileName = if ((mimeType ?: "").contains("zip", ignoreCase = true) && !rawName.lowercase().endsWith(".zip")) {
             "$rawName.zip"
         } else {
@@ -3057,19 +3252,15 @@ object GeminiBackgroundWorker {
             webView.evaluateJavascript(js, null)
             return
         }
-        val req = DownloadManager.Request(Uri.parse(url)).apply {
-            setMimeType(mimeType)
-            val cookies = CookieManager.getInstance().getCookie(url)
-            if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
-            addRequestHeader("User-Agent", userAgent ?: CHROME_MOBILE_UA)
-            setTitle(fileName)
-            setDescription("Gemini vừa tạo bản sửa lỗi • Đang tải về Download/...")
-            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-        }
-        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        dm.enqueue(req)
-        onBlobSaved?.invoke()
+        downloadHttpDirectly(
+            context = context,
+            url = url,
+            userAgent = userAgent,
+            initialDisposition = contentDisposition,
+            initialMime = mimeType,
+            suggestedName = fileName,
+            onSaved = onBlobSaved
+        )
     }
 
     class DntZipBlobBridge(
@@ -3077,11 +3268,10 @@ object GeminiBackgroundWorker {
         private val onSaved: (() -> Unit)? = null
     ) {
 
-
         @JavascriptInterface
         fun saveBase64File(fileName: String, base64Data: String) {
             try {
-                val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifEmpty { "gemini_fix_${System.currentTimeMillis()}.zip" }
+                val safeName = sanitizeFileName(fileName).ifEmpty { "gemini_fix_${System.currentTimeMillis()}.zip" }
                 val finalName = if (safeName.lowercase().endsWith(".zip")) safeName else "$safeName.zip"
                 val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 if (!dlDir.exists()) dlDir.mkdirs()
@@ -3090,7 +3280,7 @@ object GeminiBackgroundWorker {
                 outFile.writeBytes(bytes)
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
                 onSaved?.invoke()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
             }
         }
 
@@ -3099,28 +3289,16 @@ object GeminiBackgroundWorker {
             try {
                 val u = url.trim()
                 if (u.isEmpty() || u.startsWith("javascript:", ignoreCase = true)) return
-                val clean = suggestedName.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim()
-                val fileName = if (clean.isNotEmpty()) {
-                    if (clean.lowercase().endsWith(".zip")) clean else "$clean.zip"
-                } else {
-                    URLUtil.guessFileName(u, null, "application/zip")
-                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                        .ifEmpty { "gemini_fix_${System.currentTimeMillis()}.zip" }
-                }
-                val req = DownloadManager.Request(Uri.parse(u)).apply {
-                    setMimeType("application/zip")
-                    val cookies = CookieManager.getInstance().getCookie(u)
-                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
-                    addRequestHeader("User-Agent", CHROME_MOBILE_UA)
-                    setTitle(fileName)
-                    setDescription("Gemini • Đang tải về Download/...")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                }
-                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(req)
-                onSaved?.invoke()
-            } catch (e: Exception) {
+                downloadHttpDirectly(
+                    context = context,
+                    url = u,
+                    userAgent = CHROME_MOBILE_UA,
+                    initialDisposition = null,
+                    initialMime = null,
+                    suggestedName = suggestedName,
+                    onSaved = onSaved
+                )
+            } catch (_: Exception) {
             }
         }
 
