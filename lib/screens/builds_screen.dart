@@ -1376,8 +1376,21 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    for (final r in item.recentRuns)
-                      _buildRecentRunItem(r, isLatest: r.id == item.latestRun.id),
+                    Builder(
+                      builder: (_) {
+                        if (!widget.monitor.hasReleasesLoaded(item.repoFullName)) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            widget.monitor.ensureReleasesLoaded(item.repoFullName);
+                          });
+                        }
+                        return Column(
+                          children: [
+                            for (final r in item.recentRuns)
+                              _buildRecentRunItem(r, isLatest: r.id == item.latestRun.id),
+                          ],
+                        );
+                      },
+                    ),
                   ],
                 ),
               ),
@@ -1472,7 +1485,10 @@ class _BuildsScreenState extends State<BuildsScreen> {
                             color: Theme.of(context).colorScheme.onSurfaceVariant,
                           ),
                         ),
-                        if (r.isSuccess && !isLatest) ...[
+                        if (r.isSuccess &&
+                            !isLatest &&
+                            widget.monitor.hasReleasesLoaded(r.repoFullName) &&
+                            widget.monitor.cachedDownloadAssetForRun(r) != null) ...[
                           const SizedBox(width: 4),
                           SizedBox(
                             width: 28,

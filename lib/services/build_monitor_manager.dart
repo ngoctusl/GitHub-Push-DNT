@@ -38,6 +38,8 @@ class BuildMonitorManager extends ChangeNotifier {
   final Map<String, List<WorkflowRunInfo>> _runsByRepo = <String, List<WorkflowRunInfo>>{};
   final Map<String, ReleaseInfo?> _latestReleaseByRepo = <String, ReleaseInfo?>{};
   final Map<String, List<ReleaseInfo>> _releasesByRepo = <String, List<ReleaseInfo>>{};
+  final Set<String> _releasesLoadedRepos = <String>{};
+  final Set<String> _loadingReleasesRepos = <String>{};
   Map<String, String> _displayNames = <String, String>{};
   Map<String, String> _geminiUrls = <String, String>{};
   Map<String, int> _keepReleasesByRepo = <String, int>{};
@@ -174,7 +176,11 @@ class BuildMonitorManager extends ChangeNotifier {
     final deleted = await api.pruneOldReleases(parts[0], parts[1], keepCount: keep);
     if (deleted > 0) {
       _releasesByRepo.remove(repoFullName);
+      final wasLoaded = _releasesLoadedRepos.remove(repoFullName);
       notifyListeners();
+      if (wasLoaded) {
+        unawaited(ensureReleasesLoaded(repoFullName, forceRefresh: true));
+      }
     }
     return deleted;
   }
@@ -241,20 +247,38 @@ class BuildMonitorManager extends ChangeNotifier {
     }
   }
 
-  /// Lazily fetches and caches recent GitHub Releases to resolve download links for older builds.
-  Future<ReleaseAssetInfo?> findDownloadAssetForRun(WorkflowRunInfo run) async {
-    final parts = run.repoFullName.split('/');
-    if (parts.length != 2) return null;
-    final owner = parts[0];
-    final repo = parts[1];
+  bool hasReleasesLoaded(String repoFullName) => _releasesLoadedRepos.contains(repoFullName);
 
-    List<ReleaseInfo> releases = _releasesByRepo[run.repoFullName] ?? const <ReleaseInfo>[];
-    if (releases.isEmpty) {
-      releases = await api.listReleases(owner, repo, perPage: 20);
-      _releasesByRepo[run.repoFullName] = releases;
+  Future<void> ensureReleasesLoaded(String repoFullName, {bool forceRefresh = false}) async {
+    if (!api.hasToken) return;
+    if (!forceRefresh &&
+        (_releasesLoadedRepos.contains(repoFullName) || _loadingReleasesRepos.contains(repoFullName))) {
+      return;
     }
-    if (releases.isEmpty) return null;
+    final parts = repoFullName.split('/');
+    if (parts.length != 2) return;
+    _loadingReleasesRepos.add(repoFullName);
+    try {
+      final releases = await api.listReleases(parts[0], parts[1], perPage: 20);
+      _releasesByRepo[repoFullName] = releases;
+      _releasesLoadedRepos.add(repoFullName);
+      notifyListeners();
+    } catch (_) {
+    } finally {
+      _loadingReleasesRepos.remove(repoFullName);
+    }
+  }
 
+  ReleaseAssetInfo? cachedDownloadAssetForRun(WorkflowRunInfo run) {
+    final releases = _releasesByRepo[run.repoFullName];
+    if (releases == null || releases.isEmpty) return null;
+    return _matchDownloadAssetFromReleases(run, releases);
+  }
+
+  ReleaseAssetInfo? _matchDownloadAssetFromReleases(
+    WorkflowRunInfo run,
+    List<ReleaseInfo> releases,
+  ) {
     final verHint = _extractVersionHint(run.commitMessage);
     if (verHint != null && verHint.isNotEmpty) {
       final normHint = verHint.toLowerCase().replaceFirst(RegExp(r'^v'), '');
@@ -286,6 +310,14 @@ class BuildMonitorManager extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  /// Lazily fetches and caches recent GitHub Releases to resolve download links for older builds.
+  Future<ReleaseAssetInfo?> findDownloadAssetForRun(WorkflowRunInfo run) async {
+    if (!_releasesLoadedRepos.contains(run.repoFullName)) {
+      await ensureReleasesLoaded(run.repoFullName);
+    }
+    return cachedDownloadAssetForRun(run);
   }
   FailedRunReport? reportForRun(int runId) => _failedReports[runId];
   bool isLoadingReport(int runId) => _loadingReportIds.contains(runId);
@@ -720,6 +752,9 @@ class BuildMonitorManager extends ChangeNotifier {
               openTab: 'projects',
             );
             onRepoBuildSuccess?.call(fullName);
+            if (_releasesLoadedRepos.contains(fullName)) {
+              unawaited(ensureReleasesLoaded(fullName, forceRefresh: true));
+            }
             // Auto-prune old GitHub Releases & Actions Artifacts per project config
             final keepRel = keepReleasesFor(fullName);
             if (keepRel >= 1) {
