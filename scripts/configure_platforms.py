@@ -1132,7 +1132,7 @@ class BuildMonitorService : Service() {
                     completedAlerts.add(Triple(notifId, Triple(displayName, "$transition • Build bị lỗi ($reason)", "error"), false))
                     val autoFix = obj.optBoolean("autoFixWithGemini", false)
                     val chatUrl = obj.optString("geminiChatUrl", "").trim()
-                    if (autoFix && chatUrl.isNotEmpty() && GeminiPlatformView.activeInstance == null) {
+                    if (autoFix && chatUrl.isNotEmpty() && (!MainActivity.isAppInForeground || GeminiPlatformView.activeInstance == null)) {
                         failedAutoFixJobs.add(obj)
                     }
                 }
@@ -1338,6 +1338,18 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     companion object {
         private val activeAlertSummaries = LinkedHashMap<Int, Triple<String, String, String>>()
+        @Volatile
+        var isAppInForeground: Boolean = false
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isAppInForeground = true
+    }
+
+    override fun onPause() {
+        isAppInForeground = false
+        super.onPause()
     }
 
     private val channelName = "com.dnt.github_push_dnt/native"
@@ -2889,13 +2901,44 @@ class GeminiPlatformView(
             "    || document.querySelector('button[aria-label*=\"Gửi\"]:not([disabled])')",
             "    || document.querySelector('button[data-test-id=\"send-button\"]:not([disabled])');",
             "}",
+            "function extractPromptAnchor(txt){",
+            "  const m = String(txt || '').match(/Run\\s*#\\d+/i);",
+            "  if (m) return m[0].toLowerCase();",
+            "  const c = String(txt || '').replace(/\\s+/g, ' ').trim().toLowerCase();",
+            "  return c.length > 48 ? c.slice(0, 48) : c;",
+            "}",
+            "function findSentPromptNode(anchor){",
+            "  if (!anchor) return null;",
+            "  const uq = queryAllDeep(document, 'user-query, .user-query-container, [data-test-id*=\"user-query\"]');",
+            "  for (let i = uq.length - 1; i >= 0; i--) {",
+            "    const txt = ((uq[i].innerText || uq[i].textContent) || '').replace(/\\s+/g, ' ').toLowerCase();",
+            "    if (txt.indexOf(anchor) >= 0) return uq[i];",
+            "  }",
+            "  const fallback = queryAllDeep(document, 'p, div, span');",
+            "  for (let i = fallback.length - 1; i >= 0; i--) {",
+            "    const n = fallback[i];",
+            "    if (n.closest && n.closest('rich-textarea, form, input-container')) continue;",
+            "    const txt = ((n.innerText || n.textContent) || '').replace(/\\s+/g, ' ').toLowerCase();",
+            "    if (txt.length >= anchor.length && txt.length <= 2500 && txt.indexOf(anchor) >= 0) return n;",
+            "  }",
+            "  return null;",
+            "}",
+            "function isStrictlyAfter(anchorNode, candidate){",
+            "  if (!anchorNode || !candidate || anchorNode === candidate) return false;",
+            "  if (anchorNode.contains && anchorNode.contains(candidate)) return false;",
+            "  try {",
+            "    const pos = anchorNode.compareDocumentPosition(candidate);",
+            "    return (pos & 4) !== 0 && (pos & 16) === 0;",
+            "  } catch (e) { return false; }",
+            "}",
+            "const promptAnchor = extractPromptAnchor(promptText);",
             "const timer = setInterval(function(){",
             "  attempts++;",
             "  const el = findInput();",
             "  if (el) {",
             "    clearInterval(timer);",
-            "    const seenKeys = new Set();",
-            "    collectZipLinks().forEach(function(item){ seenKeys.add(keyOf(item)); });",
+            "    const preExistingPromptNodes = new Set();",
+            "    queryAllDeep(document, 'user-query, .user-query-container, [data-test-id*=\"user-query\"]').forEach(function(n){ preExistingPromptNodes.add(n); });",
             "    el.focus();",
             "    try {",
             "      document.execCommand('selectAll', false, null);",
@@ -2903,34 +2946,48 @@ class GeminiPlatformView(
             "    } catch (e) { el.textContent = promptText; }",
             "    el.dispatchEvent(new Event('input', { bubbles: true }));",
             "    setTimeout(function(){",
-            "      collectZipLinks().forEach(function(item){ seenKeys.add(keyOf(item)); });",
             "      const btn = findSendBtn();",
             "      if (btn) btn.click();",
             "      if (autoDl) {",
             "        if (window.__dntErrZipTimer) { clearInterval(window.__dntErrZipTimer); window.__dntErrZipTimer = null; }",
             "        let dlTicks = 0;",
+            "        let sentNode = null;",
             "        window.__dntErrZipTimer = setInterval(function(){",
             "          dlTicks++;",
-            "          const nowLinks = collectZipLinks();",
-            "          let newest = null;",
-            "          for (let i = nowLinks.length - 1; i >= 0; i--) {",
-            "            if (!seenKeys.has(keyOf(nowLinks[i]))) { newest = nowLinks[i]; break; }",
+            "          if (!sentNode || !document.contains(sentNode)) {",
+            "            const uqNow = queryAllDeep(document, 'user-query, .user-query-container, [data-test-id*=\"user-query\"]');",
+            "            for (let i = uqNow.length - 1; i >= 0; i--) {",
+            "              if (!preExistingPromptNodes.has(uqNow[i])) {",
+            "                const txt = ((uqNow[i].innerText || uqNow[i].textContent) || '').replace(/\\s+/g, ' ').toLowerCase();",
+            "                if (!promptAnchor || txt.indexOf(promptAnchor) >= 0) { sentNode = uqNow[i]; break; }",
+            "              }",
+            "            }",
+            "            if (!sentNode) sentNode = findSentPromptNode(promptAnchor);",
             "          }",
-            "          if (newest) {",
-            "            clearInterval(window.__dntErrZipTimer);",
-            "            window.__dntErrZipTimer = null;",
-            "            setTimeout(function(){",
-            "              try {",
-            "                const target = pickBestClickTarget(newest);",
-            "                const href = (target.getAttribute && target.getAttribute('href') || '').trim();",
-            "                if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
-            "                  window.DntZipBlobBridge.saveHttpUrl(href, '');",
-            "                } else {",
-            "                  dispatchRealClick(target);",
-            "                }",
-            "              } catch (e) {}",
-            "            }, 900);",
-            "          } else if (dlTicks >= 115) {",
+            "          if (sentNode) {",
+            "            const nowLinks = collectZipLinks();",
+            "            let newest = null;",
+            "            for (let i = nowLinks.length - 1; i >= 0; i--) {",
+            "              if (isStrictlyAfter(sentNode, nowLinks[i])) { newest = nowLinks[i]; break; }",
+            "            }",
+            "            if (newest) {",
+            "              clearInterval(window.__dntErrZipTimer);",
+            "              window.__dntErrZipTimer = null;",
+            "              setTimeout(function(){",
+            "                try {",
+            "                  const target = pickBestClickTarget(newest);",
+            "                  const href = (target.getAttribute && target.getAttribute('href') || '').trim();",
+            "                  if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "                    window.DntZipBlobBridge.saveHttpUrl(href, '');",
+            "                  } else {",
+            "                    dispatchRealClick(target);",
+            "                  }",
+            "                } catch (e) {}",
+            "              }, 1200);",
+            "              return;",
+            "            }",
+            "          }",
+            "          if (dlTicks >= 115) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
             "          }",
@@ -2963,6 +3020,7 @@ import android.net.Uri
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.media.MediaScannerConnection
 import android.util.Base64
 import android.webkit.CookieManager
@@ -3004,6 +3062,7 @@ object GeminiBackgroundWorker {
 
     private var activeWebView: WebView? = null
     private var timeoutRunnable: Runnable? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     @Synchronized
     fun shouldAllowPromptSend(chatUrl: String, prompt: String): Boolean {
@@ -3397,8 +3456,24 @@ object GeminiBackgroundWorker {
         mainHandler.post {
             cleanupWebView()
             var injected = false
+            try {
+                val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GitHubPushDNT:GeminiBgFix")
+                wl?.setReferenceCounted(false)
+                wl?.acquire(TIMEOUT_MS + 15_000L)
+                wakeLock = wl
+            } catch (_: Exception) {}
+
             val wv = WebView(context.applicationContext)
+            wv.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
+            )
             wv.layout(0, 0, 1080, 1920)
+            try {
+                wv.onResume()
+                wv.resumeTimers()
+            } catch (_: Exception) {}
             activeWebView = wv
             wv.addJavascriptInterface(
                 DntZipBlobBridge(context.applicationContext) {
@@ -3429,7 +3504,11 @@ object GeminiBackgroundWorker {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    try { CookieManager.getInstance().flush() } catch (_: Exception) {}
+                    try {
+                        wv.onResume()
+                        wv.resumeTimers()
+                        CookieManager.getInstance().flush()
+                    } catch (_: Exception) {}
                     val u = (url ?: "").lowercase()
                     if (!injected && u.contains("gemini.google.com")) {
                         injected = true
@@ -3483,6 +3562,10 @@ object GeminiBackgroundWorker {
             activeWebView?.destroy()
         } catch (_: Exception) {}
         activeWebView = null
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {}
+        wakeLock = null
     }
 
     private fun injectPromptAndWatchZip(webView: WebView, prompt: String, autoDownloadZip: Boolean) {
@@ -3638,13 +3721,44 @@ object GeminiBackgroundWorker {
             "    || document.querySelector('button[aria-label*=\"Gửi\"]:not([disabled])')",
             "    || document.querySelector('button[data-test-id=\"send-button\"]:not([disabled])');",
             "}",
+            "function extractPromptAnchor(txt){",
+            "  const m = String(txt || '').match(/Run\\s*#\\d+/i);",
+            "  if (m) return m[0].toLowerCase();",
+            "  const c = String(txt || '').replace(/\\s+/g, ' ').trim().toLowerCase();",
+            "  return c.length > 48 ? c.slice(0, 48) : c;",
+            "}",
+            "function findSentPromptNode(anchor){",
+            "  if (!anchor) return null;",
+            "  const uq = queryAllDeep(document, 'user-query, .user-query-container, [data-test-id*=\"user-query\"]');",
+            "  for (let i = uq.length - 1; i >= 0; i--) {",
+            "    const txt = ((uq[i].innerText || uq[i].textContent) || '').replace(/\\s+/g, ' ').toLowerCase();",
+            "    if (txt.indexOf(anchor) >= 0) return uq[i];",
+            "  }",
+            "  const fallback = queryAllDeep(document, 'p, div, span');",
+            "  for (let i = fallback.length - 1; i >= 0; i--) {",
+            "    const n = fallback[i];",
+            "    if (n.closest && n.closest('rich-textarea, form, input-container')) continue;",
+            "    const txt = ((n.innerText || n.textContent) || '').replace(/\\s+/g, ' ').toLowerCase();",
+            "    if (txt.length >= anchor.length && txt.length <= 2500 && txt.indexOf(anchor) >= 0) return n;",
+            "  }",
+            "  return null;",
+            "}",
+            "function isStrictlyAfter(anchorNode, candidate){",
+            "  if (!anchorNode || !candidate || anchorNode === candidate) return false;",
+            "  if (anchorNode.contains && anchorNode.contains(candidate)) return false;",
+            "  try {",
+            "    const pos = anchorNode.compareDocumentPosition(candidate);",
+            "    return (pos & 4) !== 0 && (pos & 16) === 0;",
+            "  } catch (e) { return false; }",
+            "}",
+            "const promptAnchor = extractPromptAnchor(promptText);",
             "const timer = setInterval(function(){",
             "  attempts++;",
             "  const el = findInput();",
             "  if (el) {",
             "    clearInterval(timer);",
-            "    const seenKeys = new Set();",
-            "    collectZipLinks().forEach(function(item){ seenKeys.add(keyOf(item)); });",
+            "    const preExistingPromptNodes = new Set();",
+            "    queryAllDeep(document, 'user-query, .user-query-container, [data-test-id*=\"user-query\"]').forEach(function(n){ preExistingPromptNodes.add(n); });",
             "    el.focus();",
             "    try {",
             "      document.execCommand('selectAll', false, null);",
@@ -3652,34 +3766,48 @@ object GeminiBackgroundWorker {
             "    } catch (e) { el.textContent = promptText; }",
             "    el.dispatchEvent(new Event('input', { bubbles: true }));",
             "    setTimeout(function(){",
-            "      collectZipLinks().forEach(function(item){ seenKeys.add(keyOf(item)); });",
             "      const btn = findSendBtn();",
             "      if (btn) btn.click();",
             "      if (autoDl) {",
             "        if (window.__dntErrZipTimer) { clearInterval(window.__dntErrZipTimer); window.__dntErrZipTimer = null; }",
             "        let dlTicks = 0;",
+            "        let sentNode = null;",
             "        window.__dntErrZipTimer = setInterval(function(){",
             "          dlTicks++;",
-            "          const nowLinks = collectZipLinks();",
-            "          let newest = null;",
-            "          for (let i = nowLinks.length - 1; i >= 0; i--) {",
-            "            if (!seenKeys.has(keyOf(nowLinks[i]))) { newest = nowLinks[i]; break; }",
+            "          if (!sentNode || !document.contains(sentNode)) {",
+            "            const uqNow = queryAllDeep(document, 'user-query, .user-query-container, [data-test-id*=\"user-query\"]');",
+            "            for (let i = uqNow.length - 1; i >= 0; i--) {",
+            "              if (!preExistingPromptNodes.has(uqNow[i])) {",
+            "                const txt = ((uqNow[i].innerText || uqNow[i].textContent) || '').replace(/\\s+/g, ' ').toLowerCase();",
+            "                if (!promptAnchor || txt.indexOf(promptAnchor) >= 0) { sentNode = uqNow[i]; break; }",
+            "              }",
+            "            }",
+            "            if (!sentNode) sentNode = findSentPromptNode(promptAnchor);",
             "          }",
-            "          if (newest) {",
-            "            clearInterval(window.__dntErrZipTimer);",
-            "            window.__dntErrZipTimer = null;",
-            "            setTimeout(function(){",
-            "              try {",
-            "                const target = pickBestClickTarget(newest);",
-            "                const href = (target.getAttribute && target.getAttribute('href') || '').trim();",
-            "                if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
-            "                  window.DntZipBlobBridge.saveHttpUrl(href, '');",
-            "                } else {",
-            "                  dispatchRealClick(target);",
-            "                }",
-            "              } catch (e) {}",
-            "            }, 900);",
-            "          } else if (dlTicks >= 115) {",
+            "          if (sentNode) {",
+            "            const nowLinks = collectZipLinks();",
+            "            let newest = null;",
+            "            for (let i = nowLinks.length - 1; i >= 0; i--) {",
+            "              if (isStrictlyAfter(sentNode, nowLinks[i])) { newest = nowLinks[i]; break; }",
+            "            }",
+            "            if (newest) {",
+            "              clearInterval(window.__dntErrZipTimer);",
+            "              window.__dntErrZipTimer = null;",
+            "              setTimeout(function(){",
+            "                try {",
+            "                  const target = pickBestClickTarget(newest);",
+            "                  const href = (target.getAttribute && target.getAttribute('href') || '').trim();",
+            "                  if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "                    window.DntZipBlobBridge.saveHttpUrl(href, '');",
+            "                  } else {",
+            "                    dispatchRealClick(target);",
+            "                  }",
+            "                } catch (e) {}",
+            "              }, 1200);",
+            "              return;",
+            "            }",
+            "          }",
+            "          if (dlTicks >= 115) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
             "          }",
