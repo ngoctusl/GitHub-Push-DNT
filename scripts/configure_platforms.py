@@ -387,6 +387,7 @@ class BuildMonitorService : Service() {
         const val NOTIF_ID_UPDATE_READY = 88888
         const val EXTRA_BUILD_STATUS = "dnt_build_status"
         const val ACTION_SYNC_ACTIVE_BUILDS = "com.dnt.github_push_dnt.SYNC_ACTIVE_BUILDS"
+        const val ACTION_KEEP_ALIVE_GEMINI_BG = "com.dnt.github_push_dnt.KEEP_ALIVE_GEMINI_BG"
         const val PREFS_ACTIVE_BUILDS = "dnt_active_builds_prefs"
         private const val KEY_TOKEN = "github_token"
         private const val KEY_RUNS_JSON = "active_runs_json"
@@ -468,9 +469,6 @@ class BuildMonitorService : Service() {
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .addExtras(extrasBundle)
-                .setGroup(GROUP_KEY_BUILDS)
-                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
-                .setCategory(NotificationCompat.CATEGORY_STATUS)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setWhen(stableWhen)
                 .setShowWhen(true)
@@ -484,11 +482,16 @@ class BuildMonitorService : Service() {
 
             if (silentUpdate) {
                 childBuilder
+                    .setGroup(GROUP_KEY_BUILDS)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                    .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                     .setPriority(NotificationCompat.PRIORITY_LOW)
                     .setOnlyAlertOnce(true)
                     .setSilent(true)
             } else {
                 childBuilder
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .setTicker("$title — $body")
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setDefaults(NotificationCompat.DEFAULT_ALL)
                     .setOnlyAlertOnce(false)
@@ -498,16 +501,32 @@ class BuildMonitorService : Service() {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.cancel(NOTIF_ID_HEADSUP)
             if (!silentUpdate) {
-                // Cancel prior silent CHANNEL_PROGRESS card so Android 14 / HyperOS fires a fresh heads-up banner + sound
+                // Cancel prior silent progress card + previous heads-up card for this repo, then post on a fresh ID
+                // so Android 14/15 & HyperOS ALWAYS pop a floating heads-up banner immediately (never coalesced/throttled).
                 try { manager.cancel(id) } catch (_: Exception) {}
+                val freshId = synchronized(lastHeadsUpIdByBase) {
+                    lastHeadsUpIdByBase[id]?.let { oldId ->
+                        try { manager.cancel(oldId) } catch (_: Exception) {}
+                    }
+                    val nextId = if (alertIdCounter >= 39000) 25001 else alertIdCounter + 1
+                    alertIdCounter = nextId
+                    lastHeadsUpIdByBase[id] = nextId
+                    nextId
+                }
+                manager.notify(freshId, built)
+            } else {
+                manager.notify(id, built)
             }
-            manager.notify(id, built)
             return built
         }
 
         @Volatile
         var currentForegroundNotifId: Int = -1
         val notifStartTimes = HashMap<Int, Long>()
+        val lastHeadsUpIdByBase = HashMap<Int, Int>()
+        @Volatile
+        var alertIdCounter: Int = 25000
+        private val prunerExecutor = Executors.newSingleThreadExecutor()
         @Volatile
         var lastSummarySignature: String = ""
         val unifiedAlerts = LinkedHashMap<Int, UnifiedEntry>()
@@ -910,7 +929,7 @@ class BuildMonitorService : Service() {
             try {
                 pollActiveBuildsOnce()
             } catch (_: Exception) {}
-        }, 12L, 15L, TimeUnit.SECONDS)
+        }, 5L, 8L, TimeUnit.SECONDS)
     }
 
     private fun stopNativePollerLoop() {
@@ -1124,11 +1143,18 @@ class BuildMonitorService : Service() {
                     }
                     completedAlerts.add(Triple(notifId, Triple(displayName, "Hoàn thành • $finalTransition", "success"), false))
                     val keepReleases = obj.optInt("keepReleases", 3)
-                    if (keepReleases >= 1) {
-                        pruneOldReleasesBackground(repoFullName, token, keepReleases)
-                    }
-                    if (obj.optBoolean("pruneArtifacts", false)) {
-                        pruneActionsArtifactsBackground(repoFullName, token)
+                    val shouldPruneArtifacts = obj.optBoolean("pruneArtifacts", false)
+                    if (keepReleases >= 1 || shouldPruneArtifacts) {
+                        prunerExecutor.execute {
+                            try {
+                                if (keepReleases >= 1) {
+                                    pruneOldReleasesBackground(repoFullName, token, keepReleases)
+                                }
+                                if (shouldPruneArtifacts) {
+                                    pruneActionsArtifactsBackground(repoFullName, token)
+                                }
+                            } catch (_: Exception) {}
+                        }
                     }
                 } else if (conclusion == "cancelled") {
                     completedAlerts.add(Triple(notifId, Triple(displayName, "$transition • Đã hủy build", "cancelled"), true))
@@ -1273,6 +1299,25 @@ class BuildMonitorService : Service() {
         val runs = parseActiveRuns(loadActiveRunsJson(this))
         if (runs.isEmpty()) {
             stopNativePollerLoop()
+            if (intent?.action == ACTION_KEEP_ALIVE_GEMINI_BG || GeminiBackgroundWorker.isRunning) {
+                val bgNotif = postBuildAlertNotification(
+                    context = this,
+                    id = NOTIF_ID_SERVICE,
+                    title = "Gemini đang tự sửa lỗi nền",
+                    body = "Đang gửi báo cáo lỗi vào khung chat • Chờ tải tệp ZIP mới...",
+                    status = "building",
+                    openTab = "gemini",
+                    progress = -1,
+                    silentUpdate = true
+                )
+                currentForegroundNotifId = NOTIF_ID_SERVICE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIF_ID_SERVICE, bgNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                } else {
+                    startForeground(NOTIF_ID_SERVICE, bgNotif)
+                }
+                return START_STICKY
+            }
             stopForegroundCleanly()
             return START_NOT_STICKY
         }
@@ -1536,7 +1581,7 @@ class MainActivity : FlutterActivity() {
                                 startService(svcIntent)
                             }
                         } catch (_: Exception) {}
-                    } else {
+                    } else if (!GeminiBackgroundWorker.isRunning) {
                         try {
                             stopService(Intent(this, BuildMonitorService::class.java))
                         } catch (_: Exception) {}
@@ -1578,16 +1623,34 @@ class MainActivity : FlutterActivity() {
                     val prompt = call.argument<String>("prompt") ?: ""
                     val autoDownloadZip = call.argument<Boolean>("autoDownloadZip") ?: false
                     val inst = GeminiPlatformView.activeInstance
-                    if (inst != null) {
+                    if (isAppInForeground && inst != null) {
                         inst.sendErrorPrompt(url, prompt, autoDownloadZip)
                         result.success(true)
                     } else {
+                        val svcIntent = Intent(this, BuildMonitorService::class.java).apply {
+                            action = BuildMonitorService.ACTION_KEEP_ALIVE_GEMINI_BG
+                        }
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                ContextCompat.startForegroundService(this, svcIntent)
+                            } else {
+                                startService(svcIntent)
+                            }
+                        } catch (_: Exception) {}
                         GeminiBackgroundWorker.sendPromptHeadless(
                             context = applicationContext,
                             chatUrl = url,
                             prompt = prompt,
                             autoDownloadZip = autoDownloadZip,
-                            onFinished = null
+                            onFinished = {
+                                try {
+                                    val runsLeft = BuildMonitorService.loadActiveRunsJson(applicationContext)
+                                    val arr = org.json.JSONArray(runsLeft)
+                                    if (arr.length() == 0 && !GeminiBackgroundWorker.isRunning) {
+                                        stopService(Intent(applicationContext, BuildMonitorService::class.java))
+                                    }
+                                } catch (_: Exception) {}
+                            }
                         )
                         result.success(true)
                     }
@@ -2983,11 +3046,43 @@ class GeminiPlatformView(
             "    try {",
             "      document.execCommand('selectAll', false, null);",
             "      document.execCommand('insertText', false, promptText);",
-            "    } catch (e) { el.textContent = promptText; }",
-            "    el.dispatchEvent(new Event('input', { bubbles: true }));",
-            "    setTimeout(function(){",
+            "    } catch (e) {}",
+            "    var curTxt = ((el.value !== undefined ? el.value : (el.innerText || el.textContent)) || '').trim();",
+            "    if (curTxt.length < 10) {",
+            "      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {",
+            "        el.value = promptText;",
+            "      } else {",
+            "        el.innerHTML = '';",
+            "        var lines = promptText.split(String.fromCharCode(10));",
+            "        for (var li = 0; li < lines.length; li++) {",
+            "          var p = document.createElement('p');",
+            "          p.textContent = lines[li] || String.fromCharCode(8203);",
+            "          el.appendChild(p);",
+            "        }",
+            "      }",
+            "    }",
+            "    try { el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: promptText })); } catch (e) {}",
+            "    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: promptText })); } catch (e) { el.dispatchEvent(new Event('input', { bubbles: true })); }",
+            "    try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}",
+            "    try { el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ' ' })); } catch (e) {}",
+            "    var sendTries = 0;",
+            "    var sendLoop = setInterval(function(){",
+            "      sendTries++;",
             "      const btn = findSendBtn();",
-            "      if (btn) btn.click();",
+            "      if (btn) {",
+            "        clearInterval(sendLoop);",
+            "        dispatchRealClick(btn);",
+            "        try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptSent) window.DntZipBlobBridge.onPromptSent(); } catch (e) {}",
+            "      } else if (sendTries >= 12) {",
+            "        clearInterval(sendLoop);",
+            "        try {",
+            "          el.focus();",
+            "          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));",
+            "          if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptSent) window.DntZipBlobBridge.onPromptSent();",
+            "        } catch (e) {}",
+            "      }",
+            "    }, 450);",
+            "    setTimeout(function(){",
             "      if (autoDl) {",
             "        if (window.__dntErrZipTimer) { clearInterval(window.__dntErrZipTimer); window.__dntErrZipTimer = null; }",
             "        let dlTicks = 0;",
@@ -3108,6 +3203,7 @@ object GeminiBackgroundWorker {
 
     private var activeWebView: WebView? = null
     private var timeoutRunnable: Runnable? = null
+    private var keepAliveRunnable: Runnable? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     @Synchronized
@@ -3472,6 +3568,22 @@ object GeminiBackgroundWorker {
         }
 
         @JavascriptInterface
+        fun onPromptSent() {
+            try {
+                BuildMonitorService.postBuildAlertNotification(
+                    context = context,
+                    id = BuildMonitorService.NOTIF_ID_SERVICE,
+                    title = "Gemini đang tự sửa lỗi nền",
+                    body = "Đã gửi lỗi sang Gemini • Đang chờ tạo & tải tệp ZIP mới...",
+                    status = "building",
+                    openTab = "gemini",
+                    progress = -1,
+                    silentUpdate = true
+                )
+            } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
         fun saveHttpUrl(url: String, suggestedName: String) {
             try {
                 val u = url.trim()
@@ -3669,6 +3781,21 @@ object GeminiBackgroundWorker {
             timeoutRunnable = tr
             mainHandler.postDelayed(tr, TIMEOUT_MS)
 
+            val ka = object : Runnable {
+                override fun run() {
+                    val cur = activeWebView ?: return
+                    try {
+                        cur.onResume()
+                        cur.resumeTimers()
+                    } catch (_: Exception) {}
+                    if (isRunning) {
+                        mainHandler.postDelayed(this, 3000L)
+                    }
+                }
+            }
+            keepAliveRunnable = ka
+            mainHandler.postDelayed(ka, 2500L)
+
             wv.loadUrl(chatUrl)
         }
     }
@@ -3684,6 +3811,8 @@ object GeminiBackgroundWorker {
     private fun cleanupWebView() {
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         timeoutRunnable = null
+        keepAliveRunnable?.let { mainHandler.removeCallbacks(it) }
+        keepAliveRunnable = null
         try { CookieManager.getInstance().flush() } catch (_: Exception) {}
         try {
             activeWebView?.stopLoading()
@@ -3891,11 +4020,43 @@ object GeminiBackgroundWorker {
             "    try {",
             "      document.execCommand('selectAll', false, null);",
             "      document.execCommand('insertText', false, promptText);",
-            "    } catch (e) { el.textContent = promptText; }",
-            "    el.dispatchEvent(new Event('input', { bubbles: true }));",
-            "    setTimeout(function(){",
+            "    } catch (e) {}",
+            "    var curTxt = ((el.value !== undefined ? el.value : (el.innerText || el.textContent)) || '').trim();",
+            "    if (curTxt.length < 10) {",
+            "      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {",
+            "        el.value = promptText;",
+            "      } else {",
+            "        el.innerHTML = '';",
+            "        var lines = promptText.split(String.fromCharCode(10));",
+            "        for (var li = 0; li < lines.length; li++) {",
+            "          var p = document.createElement('p');",
+            "          p.textContent = lines[li] || String.fromCharCode(8203);",
+            "          el.appendChild(p);",
+            "        }",
+            "      }",
+            "    }",
+            "    try { el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: promptText })); } catch (e) {}",
+            "    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: promptText })); } catch (e) { el.dispatchEvent(new Event('input', { bubbles: true })); }",
+            "    try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}",
+            "    try { el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ' ' })); } catch (e) {}",
+            "    var sendTries = 0;",
+            "    var sendLoop = setInterval(function(){",
+            "      sendTries++;",
             "      const btn = findSendBtn();",
-            "      if (btn) btn.click();",
+            "      if (btn) {",
+            "        clearInterval(sendLoop);",
+            "        dispatchRealClick(btn);",
+            "        try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptSent) window.DntZipBlobBridge.onPromptSent(); } catch (e) {}",
+            "      } else if (sendTries >= 12) {",
+            "        clearInterval(sendLoop);",
+            "        try {",
+            "          el.focus();",
+            "          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));",
+            "          if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptSent) window.DntZipBlobBridge.onPromptSent();",
+            "        } catch (e) {}",
+            "      }",
+            "    }, 450);",
+            "    setTimeout(function(){",
             "      if (autoDl) {",
             "        if (window.__dntErrZipTimer) { clearInterval(window.__dntErrZipTimer); window.__dntErrZipTimer = null; }",
             "        let dlTicks = 0;",
