@@ -2986,20 +2986,26 @@ class GeminiPlatformView(
             "    if (leaf.children && leaf.children.length > 0) return;",
             "    if (isUserPromptArea(leaf)) return;",
             "    const lt = (leaf.textContent || '').trim().toLowerCase();",
-            "    const ok = (lt === 'zip' || lt.endsWith('.zip') || /^zip(\\s|[·•\\-]|$)/i.test(lt) || /^tệp\\s+zip/i.test(lt));",
+            "    const ok = (lt === 'zip' || lt === 'tệp' || lt === 'file' || lt.endsWith('.zip') || /^zip(\\s|[·•\\-]|$)/i.test(lt) || /^tệp(\\s|[·•\\-]|$)/i.test(lt));",
             "    if (!ok) return;",
-            "    let card = leaf.closest ? leaf.closest('button, a[href], [role=\"button\"]') : null;",
-            "    if (!card) {",
-            "      let p = leaf.parentElement;",
-            "      for (let k = 0; k < 6 && p; k++, p = p.parentElement) {",
-            "        const pt = ((p.innerText || p.textContent) || '').trim();",
-            "        if (pt.length > 3 && pt.length <= 240) {",
-            "          const btn = p.querySelector('button, a[href], [role=\"button\"]');",
-            "          if (btn) { card = btn; break; }",
-            "          if (p.querySelector('svg, mat-icon')) { card = p; break; }",
+            "    let card = null;",
+            "    let p = leaf.parentElement;",
+            "    for (let k = 0; k < 6 && p; k++, p = p.parentElement) {",
+            "      const pt = ((p.innerText || p.textContent) || '').trim();",
+            "      if (pt.length > 3 && pt.length <= 280) {",
+            "        const btns = p.querySelectorAll('button, a[href], [role=\"button\"]');",
+            "        if (btns && btns.length > 0) {",
+            "          for (let bi = 0; bi < btns.length; bi++) {",
+            "            const bl = ((btns[bi].getAttribute('aria-label') || '') + ' ' + (btns[bi].getAttribute('title') || '') + ' ' + (btns[bi].textContent || '')).toLowerCase();",
+            "            if (bl.indexOf('tải') >= 0 || bl.indexOf('download') >= 0 || bl.indexOf('save') >= 0) { card = btns[bi]; break; }",
+            "          }",
+            "          if (!card) card = btns[btns.length - 1];",
+            "          break;",
             "        }",
+            "        if (p.querySelector('svg, mat-icon')) { card = p; break; }",
             "      }",
             "    }",
+            "    if (!card && leaf.closest) card = leaf.closest('button, a[href], [role=\"button\"]');",
             "    if (card) pushUnique(card);",
             "  });",
             "  queryAllDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
@@ -3011,8 +3017,11 @@ class GeminiPlatformView(
             "    const itl = it.toLowerCase();",
             "    const a = (el.getAttribute('aria-label') || '').toLowerCase();",
             "    const ti = (el.getAttribute('title') || '').toLowerCase();",
+            "    const combinedLabel = a + ' ' + ti;",
             "    if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0 || ti.indexOf('.zip') >= 0) { pushUnique(el); return; }",
             "    if (it.length > 0 && it.length <= 220 && (itl.indexOf('.zip') >= 0 || /(^|[\\s\\n])zip($|[\\s\\n·•\\-])/i.test(it) || /[0-9a-z_-]zip$/i.test(tc))) { pushUnique(el); return; }",
+            "    const isDlBtn = (combinedLabel.indexOf('tải xuống') >= 0 || combinedLabel.indexOf('download') >= 0 || combinedLabel.indexOf('tải tệp') >= 0 || itl === 'download' || itl === 'file_download' || itl === 'sim_card_download');",
+            "    if (isDlBtn && combinedLabel.indexOf('hình ảnh') < 0 && combinedLabel.indexOf('image') < 0) { pushUnique(el); return; }",
             "  });",
             "  return out;",
             "}",
@@ -3189,7 +3198,12 @@ class GeminiPlatformView(
             "        dispatchRealClick(btn);",
             "        return;",
             "      }",
-            "      if (waitTicks >= 8) {",
+            "      if (waitTicks >= 10) {",
+            "        if (clickedThisRound && getEditorText(curEl).length < 5) {",
+            "          clearInterval(sendLoop);",
+            "          try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptSent) window.DntZipBlobBridge.onPromptSent(); } catch (e) {}",
+            "          return;",
+            "        }",
             "        sendRound++;",
             "        waitTicks = 0;",
             "        clickedThisRound = false;",
@@ -3256,7 +3270,7 @@ class GeminiPlatformView(
             "              return;",
             "            }",
             "          }",
-            "          if (dlTicks >= 115) {",
+            "          if (dlTicks >= 140) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
             "          }",
@@ -3316,7 +3330,7 @@ object GeminiBackgroundWorker {
         "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private const val PREFS_NAME = "dnt_gemini_bg_autofix_prefs"
     private const val MAX_ATTEMPTS = 2
-    private const val TIMEOUT_MS = 300_000L
+    private const val TIMEOUT_MS = 360_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -3361,13 +3375,45 @@ object GeminiBackgroundWorker {
         return Pair(u, pr)
     }
 
+    private val recentSentByChatUrl = HashMap<String, Long>()
+    private val recentSentRunKeys = HashMap<String, Long>()
+    @Volatile
+    private var activeChatUrl: String = ""
+
+    private fun normalizeChatUrl(raw: String): String {
+        return raw.trim().substringBefore('?').substringBefore('#').trimEnd('/').lowercase()
+    }
+
     @Synchronized
     fun shouldAllowPromptSend(chatUrl: String, prompt: String): Boolean {
-        val sig = "${chatUrl.trim()}|${prompt.trim().hashCode()}"
+        val normUrl = normalizeChatUrl(chatUrl)
+        if (normUrl.isEmpty()) return false
         val now = System.currentTimeMillis()
-        if (sig == lastSentSignature && (now - lastSentAtMs) < 45_000L) {
+
+        // 1. Dedup across Kotlin & Dart by (chatUrl + Run #N) for 30 minutes
+        val runMatch = Regex("Run\\s*#(\\d+)", RegexOption.IGNORE_CASE).find(prompt)
+        val runKey = if (runMatch != null) "$normUrl|run_${runMatch.groupValues[1]}" else ""
+        if (runKey.isNotEmpty()) {
+            val prevRunAt = recentSentRunKeys[runKey]
+            if (prevRunAt != null && (now - prevRunAt) < 30 * 60_000L) {
+                return false
+            }
+        }
+
+        // 2. Hard cooldown: max 1 auto-prompt per chatUrl every 90 seconds (blocks Kotlin/Dart race completely)
+        val prevChatAt = recentSentByChatUrl[normUrl]
+        if (prevChatAt != null && (now - prevChatAt) < 90_000L) {
             return false
         }
+
+        // 3. Also keep legacy signature check
+        val sig = "$normUrl|${prompt.trim().hashCode()}"
+        if (sig == lastSentSignature && (now - lastSentAtMs) < 90_000L) {
+            return false
+        }
+
+        recentSentByChatUrl[normUrl] = now
+        if (runKey.isNotEmpty()) recentSentRunKeys[runKey] = now
         lastSentSignature = sig
         lastSentAtMs = now
         return true
@@ -3850,12 +3896,20 @@ object GeminiBackgroundWorker {
         autoDownloadZip: Boolean,
         onFinished: (() -> Unit)? = null
     ) {
-        if (chatUrl.isBlank() || prompt.isBlank() || !shouldAllowPromptSend(chatUrl, prompt)) {
-            isRunning = false
+        val normTarget = normalizeChatUrl(chatUrl)
+        if (chatUrl.isBlank() || prompt.isBlank()) {
             onFinished?.invoke()
             return
         }
+        if (isRunning && activeChatUrl == normTarget) {
+            return
+        }
+        if (!shouldAllowPromptSend(chatUrl, prompt)) {
+            if (!isRunning) onFinished?.invoke()
+            return
+        }
         isRunning = true
+        activeChatUrl = normTarget
         mainHandler.post {
             cleanupWebView()
             var injected = false
@@ -3984,6 +4038,7 @@ object GeminiBackgroundWorker {
     private fun finishAndCleanup(onFinished: (() -> Unit)?) {
         cleanupWebView()
         isRunning = false
+        activeChatUrl = ""
         try {
             onFinished?.invoke()
         } catch (_: Exception) {}
@@ -4075,20 +4130,26 @@ object GeminiBackgroundWorker {
             "    if (leaf.children && leaf.children.length > 0) return;",
             "    if (isUserPromptArea(leaf)) return;",
             "    const lt = (leaf.textContent || '').trim().toLowerCase();",
-            "    const ok = (lt === 'zip' || lt.endsWith('.zip') || /^zip(\\s|[·•\\-]|$)/i.test(lt) || /^tệp\\s+zip/i.test(lt));",
+            "    const ok = (lt === 'zip' || lt === 'tệp' || lt === 'file' || lt.endsWith('.zip') || /^zip(\\s|[·•\\-]|$)/i.test(lt) || /^tệp(\\s|[·•\\-]|$)/i.test(lt));",
             "    if (!ok) return;",
-            "    let card = leaf.closest ? leaf.closest('button, a[href], [role=\"button\"]') : null;",
-            "    if (!card) {",
-            "      let p = leaf.parentElement;",
-            "      for (let k = 0; k < 6 && p; k++, p = p.parentElement) {",
-            "        const pt = ((p.innerText || p.textContent) || '').trim();",
-            "        if (pt.length > 3 && pt.length <= 240) {",
-            "          const btn = p.querySelector('button, a[href], [role=\"button\"]');",
-            "          if (btn) { card = btn; break; }",
-            "          if (p.querySelector('svg, mat-icon')) { card = p; break; }",
+            "    let card = null;",
+            "    let p = leaf.parentElement;",
+            "    for (let k = 0; k < 6 && p; k++, p = p.parentElement) {",
+            "      const pt = ((p.innerText || p.textContent) || '').trim();",
+            "      if (pt.length > 3 && pt.length <= 280) {",
+            "        const btns = p.querySelectorAll('button, a[href], [role=\"button\"]');",
+            "        if (btns && btns.length > 0) {",
+            "          for (let bi = 0; bi < btns.length; bi++) {",
+            "            const bl = ((btns[bi].getAttribute('aria-label') || '') + ' ' + (btns[bi].getAttribute('title') || '') + ' ' + (btns[bi].textContent || '')).toLowerCase();",
+            "            if (bl.indexOf('tải') >= 0 || bl.indexOf('download') >= 0 || bl.indexOf('save') >= 0) { card = btns[bi]; break; }",
+            "          }",
+            "          if (!card) card = btns[btns.length - 1];",
+            "          break;",
             "        }",
+            "        if (p.querySelector('svg, mat-icon')) { card = p; break; }",
             "      }",
             "    }",
+            "    if (!card && leaf.closest) card = leaf.closest('button, a[href], [role=\"button\"]');",
             "    if (card) pushUnique(card);",
             "  });",
             "  queryAllDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
@@ -4100,8 +4161,11 @@ object GeminiBackgroundWorker {
             "    const itl = it.toLowerCase();",
             "    const a = (el.getAttribute('aria-label') || '').toLowerCase();",
             "    const ti = (el.getAttribute('title') || '').toLowerCase();",
+            "    const combinedLabel = a + ' ' + ti;",
             "    if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0 || ti.indexOf('.zip') >= 0) { pushUnique(el); return; }",
             "    if (it.length > 0 && it.length <= 220 && (itl.indexOf('.zip') >= 0 || /(^|[\\s\\n])zip($|[\\s\\n·•\\-])/i.test(it) || /[0-9a-z_-]zip$/i.test(tc))) { pushUnique(el); return; }",
+            "    const isDlBtn = (combinedLabel.indexOf('tải xuống') >= 0 || combinedLabel.indexOf('download') >= 0 || combinedLabel.indexOf('tải tệp') >= 0 || itl === 'download' || itl === 'file_download' || itl === 'sim_card_download');",
+            "    if (isDlBtn && combinedLabel.indexOf('hình ảnh') < 0 && combinedLabel.indexOf('image') < 0) { pushUnique(el); return; }",
             "  });",
             "  return out;",
             "}",
@@ -4278,7 +4342,12 @@ object GeminiBackgroundWorker {
             "        dispatchRealClick(btn);",
             "        return;",
             "      }",
-            "      if (waitTicks >= 8) {",
+            "      if (waitTicks >= 10) {",
+            "        if (clickedThisRound && getEditorText(curEl).length < 5) {",
+            "          clearInterval(sendLoop);",
+            "          try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptSent) window.DntZipBlobBridge.onPromptSent(); } catch (e) {}",
+            "          return;",
+            "        }",
             "        sendRound++;",
             "        waitTicks = 0;",
             "        clickedThisRound = false;",
@@ -4345,7 +4414,7 @@ object GeminiBackgroundWorker {
             "              return;",
             "            }",
             "          }",
-            "          if (dlTicks >= 115) {",
+            "          if (dlTicks >= 140) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
             "          }",
