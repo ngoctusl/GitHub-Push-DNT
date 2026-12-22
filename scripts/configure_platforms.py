@@ -526,7 +526,12 @@ class BuildMonitorService : Service() {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
                 try {
-                    manager.deleteNotificationChannel("dnt_build_monitor_channel")
+                    val activeIds = setOf(CHANNEL_MONITOR, CHANNEL_PROGRESS, CHANNEL_ALERT)
+                    for (existing in manager.notificationChannels) {
+                        if (existing.id !in activeIds) {
+                            try { manager.deleteNotificationChannel(existing.id) } catch (_: Exception) {}
+                        }
+                    }
                 } catch (_: Exception) {}
 
                 val monitorChannel = NotificationChannel(
@@ -1357,6 +1362,7 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         activeInstance = this
         isAppInForeground = true
+        try { BuildMonitorService.ensureChannels(this) } catch (_: Exception) {}
     }
 
     override fun onPause() {
