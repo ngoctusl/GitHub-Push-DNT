@@ -29,6 +29,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
   String _filter = 'all'; // all, running, success, failure
   final Set<int> _rerunningIds = <int>{};
   final Set<int> _copyingOldLinkIds = <int>{};
+  bool _isBulkCleaning = false;
 
   Future<void> _copyErrorForAi(WorkflowRunInfo run) async {
     try {
@@ -356,6 +357,90 @@ class _BuildsScreenState extends State<BuildsScreen> {
         duration: const Duration(seconds: 3),
       ),
     );
+  }
+
+  Future<void> _bulkCleanupAllRepos() async {
+    if (_isBulkCleaning) return;
+    bool cleanReleases = true;
+    bool cleanArtifacts = true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Dọn tất cả dự án'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Quét toàn bộ ${widget.monitor.watchedRepos.length} dự án đang theo dõi:',
+                style: TextStyle(fontSize: 13, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: cleanReleases,
+                onChanged: (v) => setDlgState(() => cleanReleases = v == true),
+                title: const Text('Dọn Release cũ theo cấu hình từng dự án', style: TextStyle(fontSize: 13)),
+                subtitle: const Text('Mặc định giữ 3 bản mới nhất (tôn trọng mức riêng của từng dự án)', style: TextStyle(fontSize: 11.5)),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: cleanArtifacts,
+                onChanged: (v) => setDlgState(() => cleanArtifacts = v == true),
+                title: const Text('Xoá sạch Artifact (trừ file/log lỗi)', style: TextStyle(fontSize: 13)),
+                subtitle: const Text('Giải phóng bộ nhớ GitHub Actions, giữ nguyên lịch sử & log lỗi', style: TextStyle(fontSize: 11.5)),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton.icon(
+              onPressed: (cleanReleases || cleanArtifacts)
+                  ? () => Navigator.pop(ctx, true)
+                  : null,
+              icon: const Icon(Icons.cleaning_services_rounded, size: 17),
+              label: const Text('Dọn ngay'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _isBulkCleaning = true);
+    try {
+      final res = await widget.monitor.pruneAllReposNow(
+        pruneReleases: cleanReleases,
+        pruneArtifacts: cleanArtifacts,
+      );
+      if (!mounted) return;
+      final mb = (res.freedBytes / (1024 * 1024)).toStringAsFixed(1);
+      final msg = (res.deletedReleases > 0 || res.deletedArtifacts > 0)
+          ? 'Đã dọn ${res.deletedReleases} Release cũ & ${res.deletedArtifacts} Artifact ($mb MB) trên ${res.cleanedRepos} dự án.'
+          : 'Tất cả dự án đã gọn, không có Release cũ hay Artifact cần xoá.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: const Color(0xFF15803D),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Lỗi khi dọn: $e'),
+          backgroundColor: const Color(0xFFB91C1C),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isBulkCleaning = false);
+    }
   }
 
   Future<void> _copyDirectDownloadLink(ReleaseAssetInfo asset) async {
@@ -803,6 +888,35 @@ class _BuildsScreenState extends State<BuildsScreen> {
                                 ),
                               ),
                             ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Material(
+                          color: const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.16 : 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: _isBulkCleaning ? null : _bulkCleanupAllRepos,
+                            child: Tooltip(
+                              message: 'Dọn Release cũ & Artifact tất cả dự án',
+                              child: SizedBox(
+                                width: 36,
+                                height: 36,
+                                child: _isBulkCleaning
+                                    ? const Padding(
+                                        padding: EdgeInsets.all(9),
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Color(0xFFF59E0B),
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.cleaning_services_rounded,
+                                        size: 18,
+                                        color: Color(0xFFF59E0B),
+                                      ),
+                              ),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
@@ -874,21 +875,23 @@ class ZipAutoWatcherService extends ChangeNotifier {
   Future<bool> _inspectCandidateZip(File file, String sig, {required bool manual}) async {
     try {
       final zipBytes = await file.readAsBytes();
-      final archive = ZipDecoder().decodeBytes(zipBytes);
-      final rawEntries = <String, Uint8List>{};
-
-      for (final item in archive) {
-        if (!item.isFile) continue;
-        var norm = item.name.replaceAll('\\', '/').trim();
-        while (norm.startsWith('/')) {
-          norm = norm.substring(1);
+      final rawEntries = await Isolate.run<Map<String, Uint8List>>(() {
+        final archive = ZipDecoder().decodeBytes(zipBytes);
+        final out = <String, Uint8List>{};
+        for (final item in archive) {
+          if (!item.isFile) continue;
+          var norm = item.name.replaceAll('\\', '/').trim();
+          while (norm.startsWith('/')) {
+            norm = norm.substring(1);
+          }
+          if (norm.isEmpty || _isJunkPath(norm)) continue;
+          final content = item.content;
+          if (content is List<int>) {
+            out[norm] = Uint8List.fromList(content);
+          }
         }
-        if (norm.isEmpty || _isJunkPath(norm)) continue;
-        final content = item.content;
-        if (content is List<int>) {
-          rawEntries[norm] = Uint8List.fromList(content);
-        }
-      }
+        return out;
+      });
 
       if (rawEntries.isEmpty) {
         _processed.add(sig);

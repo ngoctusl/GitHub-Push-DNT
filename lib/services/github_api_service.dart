@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
@@ -36,6 +37,8 @@ class GitHubApiService {
   static const Duration _defaultTimeout = Duration(seconds: 20);
   static const Duration _transferTimeout = Duration(seconds: 45);
   final http.Client _client = http.Client();
+  final Map<String, String> _etagCache = <String, String>{};
+  final Map<String, dynamic> _etagBodyCache = <String, dynamic>{};
   String _token;
   String? lastLogError;
 
@@ -69,6 +72,37 @@ class GitHubApiService {
 
   void updateToken(String newToken) {
     _token = newToken.trim();
+    _etagCache.clear();
+    _etagBodyCache.clear();
+  }
+
+  /// GET with ETag (If-None-Match) so unchanged GitHub polls return 304 without burning API quota.
+  Future<({int statusCode, dynamic body})> _getWithEtag(Uri uri) async {
+    final key = uri.toString();
+    final hdrs = Map<String, String>.from(_headers);
+    final cachedEtag = _etagCache[key];
+    if (cachedEtag != null && cachedEtag.isNotEmpty && _etagBodyCache.containsKey(key)) {
+      hdrs['If-None-Match'] = cachedEtag;
+    }
+    final res = await _get(uri, headers: hdrs);
+    if (res.statusCode == 304 && _etagBodyCache.containsKey(key)) {
+      return (statusCode: 200, body: _etagBodyCache[key]);
+    }
+    if (res.statusCode == 404) {
+      return (statusCode: 404, body: null);
+    }
+    _ensureOk(res);
+    final decoded = _decodeBody(res);
+    final newEtag = res.headers['etag'];
+    if (newEtag != null && newEtag.isNotEmpty) {
+      if (_etagCache.length > 120) {
+        _etagCache.clear();
+        _etagBodyCache.clear();
+      }
+      _etagCache[key] = newEtag;
+      _etagBodyCache[key] = decoded;
+    }
+    return (statusCode: res.statusCode, body: decoded);
   }
 
   bool get hasToken => _token.isNotEmpty;
@@ -450,13 +484,11 @@ class GitHubApiService {
     String repo, {
     int perPage = 15,
   }) async {
-    final res = await _get(
+    final res = await _getWithEtag(
       Uri.parse('$_baseUrl/repos/$owner/$repo/actions/runs?per_page=$perPage'),
-      headers: _headers,
     );
-    if (res.statusCode == 404) return <WorkflowRunInfo>[];
-    _ensureOk(res);
-    final data = _decodeBody(res) as Map<String, dynamic>;
+    if (res.statusCode == 404 || res.body is! Map<String, dynamic>) return <WorkflowRunInfo>[];
+    final data = res.body as Map<String, dynamic>;
     final raw = data['workflow_runs'] as List<dynamic>? ?? <dynamic>[];
     final fullName = '$owner/$repo';
     return raw
@@ -588,7 +620,7 @@ class GitHubApiService {
     );
     if (bytes == null || bytes.isEmpty) return '';
     try {
-      final archive = ZipDecoder().decodeBytes(bytes);
+      final archive = await Isolate.run(() => ZipDecoder().decodeBytes(bytes));
       final txtFiles = archive.files
           .where((f) => f.isFile && f.name.toLowerCase().endsWith('.txt'))
           .toList();
@@ -696,13 +728,11 @@ class GitHubApiService {
 
 
   Future<ReleaseInfo?> getLatestRelease(String owner, String repo) async {
-    final res = await _get(
+    final res = await _getWithEtag(
       Uri.parse('$_baseUrl/repos/$owner/$repo/releases/latest'),
-      headers: _headers,
     );
-    if (res.statusCode == 404) return null;
-    _ensureOk(res);
-    return ReleaseInfo.fromJson(_decodeBody(res) as Map<String, dynamic>);
+    if (res.statusCode == 404 || res.body is! Map<String, dynamic>) return null;
+    return ReleaseInfo.fromJson(res.body as Map<String, dynamic>);
   }
 
   Future<List<ReleaseInfo>> listReleases(String owner, String repo, {int perPage = 15, int page = 1}) async {

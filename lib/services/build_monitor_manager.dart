@@ -187,6 +187,48 @@ class BuildMonitorManager extends ChangeNotifier {
     return api.pruneActionsArtifacts(parts[0], parts[1], preserveRunIds: failedIds);
   }
 
+  Future<({int deletedReleases, int deletedArtifacts, int freedBytes, int cleanedRepos})> pruneAllReposNow({
+    bool pruneReleases = true,
+    bool pruneArtifacts = true,
+  }) async {
+    int totalRel = 0;
+    int totalArt = 0;
+    int totalBytes = 0;
+    int cleanedRepos = 0;
+    for (final repoFullName in List<String>.from(_watchedRepos)) {
+      bool touched = false;
+      if (pruneReleases) {
+        final keep = keepReleasesFor(repoFullName);
+        if (keep >= 1) {
+          try {
+            final d = await pruneRepoReleasesNow(repoFullName, overrideKeep: keep);
+            if (d > 0) {
+              totalRel += d;
+              touched = true;
+            }
+          } catch (_) {}
+        }
+      }
+      if (pruneArtifacts) {
+        try {
+          final res = await pruneRepoArtifactsNow(repoFullName);
+          if (res.deletedCount > 0) {
+            totalArt += res.deletedCount;
+            totalBytes += res.freedBytes;
+            touched = true;
+          }
+        } catch (_) {}
+      }
+      if (touched) cleanedRepos++;
+    }
+    return (
+      deletedReleases: totalRel,
+      deletedArtifacts: totalArt,
+      freedBytes: totalBytes,
+      cleanedRepos: cleanedRepos,
+    );
+  }
+
 
   bool get autoFixWithGemini => _autoFixWithGemini;
 

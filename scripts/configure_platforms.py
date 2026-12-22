@@ -1340,10 +1340,22 @@ class MainActivity : FlutterActivity() {
         private val activeAlertSummaries = LinkedHashMap<Int, Triple<String, String, String>>()
         @Volatile
         var isAppInForeground: Boolean = false
+        @Volatile
+        private var activeInstance: MainActivity? = null
+
+        fun notifyGeminiZipSaved() {
+            val act = activeInstance ?: return
+            act.watcherHandler.postDelayed({
+                try {
+                    act.methodChannel?.invokeMethod("nativeBackgroundTick", "gemini_zip_saved")
+                } catch (_: Exception) {}
+            }, 350L)
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        activeInstance = this
         isAppInForeground = true
     }
 
@@ -2678,6 +2690,28 @@ class GeminiPlatformView(
                 reportUrl(url)
                 try { CookieManager.getInstance().flush() } catch (_: Exception) {}
                 val u = (url ?: "").lowercase()
+                if (u.contains("gemini.google.com")) {
+                    val hintJs = listOf(
+                        "(function(){",
+                        "  if (window.__dntZipHintHooked) return;",
+                        "  window.__dntZipHintHooked = true;",
+                        "  document.addEventListener('click', function(ev){",
+                        "    try {",
+                        "      var n = ev.target;",
+                        "      for (var k = 0; k < 7 && n; k++, n = n.parentElement) {",
+                        "        var txt = ((n.innerText || n.textContent) || '').trim();",
+                        "        var m = txt.match(/([A-Za-z0-9._-]+\\.zip)\\b/i);",
+                        "        if (m && m[1] && window.DntZipBlobBridge && window.DntZipBlobBridge.setLastClickedZipName) {",
+                        "          window.DntZipBlobBridge.setLastClickedZipName(m[1]);",
+                        "          break;",
+                        "        }",
+                        "      }",
+                        "    } catch (e) {}",
+                        "  }, true);",
+                        "})();"
+                    ).joinToString("\n")
+                    webView.evaluateJavascript(hintJs, null)
+                }
                 if (awaitingLoadToSend && pendingPrompt.isNotEmpty() && u.contains("gemini.google.com")) {
                     awaitingLoadToSend = false
                     val p = pendingPrompt
@@ -2975,6 +3009,11 @@ class GeminiPlatformView(
             "              window.__dntErrZipTimer = null;",
             "              setTimeout(function(){",
             "                try {",
+            "                  const lbl = cardLabelOf(newest);",
+            "                  const zm = lbl.match(/([A-Za-z0-9._-]+\\.zip)\\b/i);",
+            "                  if (zm && zm[1] && window.DntZipBlobBridge && window.DntZipBlobBridge.setLastClickedZipName) {",
+            "                    window.DntZipBlobBridge.setLastClickedZipName(zm[1]);",
+            "                  }",
             "                  const target = pickBestClickTarget(newest);",
             "                  const href = (target.getAttribute && target.getAttribute('href') || '').trim();",
             "                  if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
@@ -3040,6 +3079,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
 import java.util.concurrent.Executors
+import java.util.zip.ZipFile
 
 object GeminiBackgroundWorker {
     private const val CHROME_MOBILE_UA =
@@ -3079,6 +3119,67 @@ object GeminiBackgroundWorker {
     private val recentDownloadsLock = Any()
     private val recentDownloadTimestamps = HashMap<String, Long>()
     private val downloadExecutor = Executors.newCachedThreadPool()
+    @Volatile
+    private var lastClickedZipName: String = ""
+    @Volatile
+    private var lastClickedZipAtMs: Long = 0L
+
+    fun recordClickedZipHint(rawName: String?) {
+        val clean = sanitizeFileName(rawName)
+        if (clean.isNotEmpty() && !isGenericDownloadName(clean)) {
+            lastClickedZipName = if (clean.lowercase().endsWith(".zip")) clean else "$clean.zip"
+            lastClickedZipAtMs = System.currentTimeMillis()
+        }
+    }
+
+    private fun consumeRecentClickedZipHint(): String? {
+        val now = System.currentTimeMillis()
+        val hint = lastClickedZipName
+        if (hint.isNotEmpty() && (now - lastClickedZipAtMs) <= 25_000L) {
+            return hint
+        }
+        return null
+    }
+
+    private fun inferZipFileNameFromContent(zipFile: File): String? {
+        return try {
+            ZipFile(zipFile).use { zf ->
+                val roots = HashSet<String>()
+                var version: String? = null
+                val entries = zf.entries()
+                var count = 0
+                while (entries.hasMoreElements() && count < 400) {
+                    count++
+                    val e = entries.nextElement()
+                    val name = e.name.replace('\\', '/').trimStart('/')
+                    if (name.isEmpty() || name.startsWith("__MACOSX/")) continue
+                    val slash = name.indexOf('/')
+                    if (slash > 0) roots.add(name.substring(0, slash))
+                    if (!e.isDirectory && (name == "pubspec.yaml" || name.endsWith("/pubspec.yaml")) && version == null) {
+                        val txt = zf.getInputStream(e).bufferedReader().use { it.readText() }
+                        for (line in txt.lineSequence()) {
+                            val trimmed = line.trim()
+                            if (trimmed.startsWith("version:")) {
+                                val verPart = trimmed.substringAfter("version:").trim().substringBefore('+').trim()
+                                if (verPart.isNotEmpty() && verPart[0].isDigit()) {
+                                    version = verPart
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+                val root = if (roots.size == 1) sanitizeFileName(roots.first()) else ""
+                if (root.isNotEmpty()) {
+                    if (!version.isNullOrEmpty()) "$root-v$version.zip" else "$root.zip"
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun shouldStartDownload(url: String): Boolean {
         val key = url.trim()
@@ -3206,10 +3307,12 @@ object GeminiBackgroundWorker {
                 val dispName = extractFileNameFromDisposition(respDisp)
                     ?: extractFileNameFromDisposition(initialDisposition)
                 val cleanSuggested = sanitizeFileName(suggestedName)
+                val clickedHint = consumeRecentClickedZipHint()
                 val guessed = sanitizeFileName(URLUtil.guessFileName(currentUrl, respDisp ?: initialDisposition, respMime))
 
                 var finalName = when {
-                    !dispName.isNullOrEmpty() -> dispName
+                    !dispName.isNullOrEmpty() && !isGenericDownloadName(dispName) -> dispName
+                    !clickedHint.isNullOrEmpty() -> clickedHint
                     cleanSuggested.isNotEmpty() && !isGenericDownloadName(cleanSuggested) -> cleanSuggested
                     guessed.isNotEmpty() && !isGenericDownloadName(guessed) -> guessed
                     else -> "gemini_file_${System.currentTimeMillis()}.zip"
@@ -3220,7 +3323,6 @@ object GeminiBackgroundWorker {
 
                 val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 if (!dlDir.exists()) dlDir.mkdirs()
-                val outFile = File(dlDir, finalName)
                 val tmp = File(dlDir, ".dnt_dl_${System.currentTimeMillis()}.part")
                 partFile = tmp
 
@@ -3246,6 +3348,17 @@ object GeminiBackgroundWorker {
                     return@execute
                 }
 
+                // Layer 3 fallback: if header + UI hint still gave a generic name, peek inside ZIP (root folder + pubspec.yaml)
+                if (isGenericDownloadName(finalName) ||
+                    finalName.startsWith("gemini_file_", ignoreCase = true) ||
+                    finalName.startsWith("gemini_fix_", ignoreCase = true)) {
+                    val inferred = inferZipFileNameFromContent(tmp)
+                    if (!inferred.isNullOrEmpty()) {
+                        finalName = inferred
+                    }
+                }
+
+                val outFile = File(dlDir, finalName)
                 if (outFile.exists()) {
                     try { outFile.delete() } catch (_: Exception) {}
                 }
@@ -3256,6 +3369,7 @@ object GeminiBackgroundWorker {
                 partFile = null
 
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                MainActivity.notifyGeminiZipSaved()
                 val sizeLabel = if (totalBytes >= 1024L * 1024L) {
                     String.format("%.2f MB", totalBytes / (1024.0 * 1024.0))
                 } else {
@@ -3338,9 +3452,17 @@ object GeminiBackgroundWorker {
                 val bytes = Base64.decode(base64Data, Base64.DEFAULT)
                 outFile.writeBytes(bytes)
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                MainActivity.notifyGeminiZipSaved()
                 onSaved?.invoke()
             } catch (_: Exception) {
             }
+        }
+
+        @JavascriptInterface
+        fun setLastClickedZipName(name: String) {
+            try {
+                recordClickedZipHint(name)
+            } catch (_: Exception) {}
         }
 
         @JavascriptInterface
@@ -3795,6 +3917,11 @@ object GeminiBackgroundWorker {
             "              window.__dntErrZipTimer = null;",
             "              setTimeout(function(){",
             "                try {",
+            "                  const lbl = cardLabelOf(newest);",
+            "                  const zm = lbl.match(/([A-Za-z0-9._-]+\\.zip)\\b/i);",
+            "                  if (zm && zm[1] && window.DntZipBlobBridge && window.DntZipBlobBridge.setLastClickedZipName) {",
+            "                    window.DntZipBlobBridge.setLastClickedZipName(zm[1]);",
+            "                  }",
             "                  const target = pickBestClickTarget(newest);",
             "                  const href = (target.getAttribute && target.getAttribute('href') || '').trim();",
             "                  if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && href.toLowerCase().indexOf('.zip') >= 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
@@ -139,19 +140,36 @@ class _PushScreenState extends State<PushScreen> {
 
     try {
       final zipBytes = await File(zipPath).readAsBytes();
-      final archive = ZipDecoder().decodeBytes(zipBytes);
-
-      final rawEntries = <String, Uint8List>{};
-      for (final item in archive) {
-        if (!item.isFile) continue;
-        final norm = _normalizePosix(item.name);
-        if (norm.isEmpty) continue;
-        if (_ignoreJunkFiles && _isJunkPath(norm)) continue;
-        final content = item.content;
-        if (content is List<int>) {
-          rawEntries[norm] = Uint8List.fromList(content);
+      final ignoreJunk = _ignoreJunkFiles;
+      final rawEntries = await Isolate.run<Map<String, Uint8List>>(() {
+        final archive = ZipDecoder().decodeBytes(zipBytes);
+        final out = <String, Uint8List>{};
+        for (final item in archive) {
+          if (!item.isFile) continue;
+          var norm = item.name.replaceAll('\\', '/').trim();
+          while (norm.startsWith('/')) {
+            norm = norm.substring(1);
+          }
+          if (norm.isEmpty) continue;
+          if (ignoreJunk) {
+            final l = norm.toLowerCase();
+            if (l.startsWith('__macosx/') ||
+                l.endsWith('/.ds_store') ||
+                l == '.ds_store' ||
+                l.endsWith('/thumbs.db') ||
+                l == 'thumbs.db' ||
+                l.contains('/.git/') ||
+                l.startsWith('.git/')) {
+              continue;
+            }
+          }
+          final content = item.content;
+          if (content is List<int>) {
+            out[norm] = Uint8List.fromList(content);
+          }
         }
-      }
+        return out;
+      });
 
       if (rawEntries.isEmpty) {
         setState(() {
