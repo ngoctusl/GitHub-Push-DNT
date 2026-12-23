@@ -776,15 +776,14 @@ class _BuildsScreenState extends State<BuildsScreen> {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final watched = widget.monitor.watchedRepos;
 
-        // Build 1 entry per repo that has at least 1 workflow run
+        // Build 1 entry per watched repo (including newly created repos with 0 runs yet)
         final repoEntries = <_ProjectOverview>[];
         for (final repoFullName in watched) {
           final repoRuns = widget.monitor.runsForRepo(repoFullName);
-          if (repoRuns.isEmpty) continue;
           repoEntries.add(
             _ProjectOverview(
               repoFullName: repoFullName,
-              latestRun: repoRuns.first,
+              latestRun: repoRuns.isNotEmpty ? repoRuns.first : null,
               recentRuns: repoRuns,
               latestRelease: widget.monitor.latestReleaseFor(repoFullName),
             ),
@@ -792,7 +791,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
         }
 
         bool isEntryActive(_ProjectOverview e) =>
-            e.latestRun.isRunning || widget.monitor.preBuildFor(e.repoFullName) != null;
+            (e.latestRun?.isRunning ?? false) || widget.monitor.preBuildFor(e.repoFullName) != null;
 
         repoEntries.sort((a, b) {
           final aActive = isEntryActive(a);
@@ -800,23 +799,25 @@ class _BuildsScreenState extends State<BuildsScreen> {
           if (aActive != bActive) {
             return aActive ? -1 : 1;
           }
-          final ta = a.latestRun.updatedAt ??
-              a.latestRun.createdAt ??
+          final ta = a.latestRun?.updatedAt ??
+              a.latestRun?.createdAt ??
               DateTime.fromMillisecondsSinceEpoch(0);
-          final tb = b.latestRun.updatedAt ??
-              b.latestRun.createdAt ??
+          final tb = b.latestRun?.updatedAt ??
+              b.latestRun?.createdAt ??
               DateTime.fromMillisecondsSinceEpoch(0);
-          return tb.compareTo(ta);
+          final cmp = tb.compareTo(ta);
+          if (cmp != 0) return cmp;
+          return a.repoFullName.toLowerCase().compareTo(b.repoFullName.toLowerCase());
         });
 
         final runningCount = repoEntries.where(isEntryActive).length;
-        final successCount = repoEntries.where((e) => !isEntryActive(e) && e.latestRun.isSuccess).length;
-        final failureCount = repoEntries.where((e) => !isEntryActive(e) && e.latestRun.isFailure).length;
+        final successCount = repoEntries.where((e) => !isEntryActive(e) && (e.latestRun?.isSuccess ?? false)).length;
+        final failureCount = repoEntries.where((e) => !isEntryActive(e) && (e.latestRun?.isFailure ?? false)).length;
 
         final filtered = repoEntries.where((e) {
           if (_filter == 'running') return isEntryActive(e);
-          if (_filter == 'success') return !isEntryActive(e) && e.latestRun.isSuccess;
-          if (_filter == 'failure') return !isEntryActive(e) && e.latestRun.isFailure;
+          if (_filter == 'success') return !isEntryActive(e) && (e.latestRun?.isSuccess ?? false);
+          if (_filter == 'failure') return !isEntryActive(e) && (e.latestRun?.isFailure ?? false);
           return true;
         }).toList();
 
@@ -1060,16 +1061,17 @@ class _BuildsScreenState extends State<BuildsScreen> {
     final Color accent;
     final IconData statusIcon;
     final String statusLabel;
-    final preBuild = run.isRunning ? null : widget.monitor.preBuildFor(item.repoFullName);
-    final isActive = run.isRunning || preBuild != null;
-    final progressEst = run.isRunning
+    final isRunRunning = run != null && run.isRunning;
+    final preBuild = isRunRunning ? null : widget.monitor.preBuildFor(item.repoFullName);
+    final isActive = isRunRunning || preBuild != null;
+    final progressEst = isRunRunning
         ? widget.monitor.estimateBuildProgress(item.repoFullName, run)
         : null;
     final double? activeProgressRatio = progressEst != null
         ? (progressEst.percent / 100.0).clamp(0.03, 1.0)
         : (preBuild != null ? (preBuild.percent / 100.0).clamp(0.03, 1.0) : null);
 
-    if (run.isRunning) {
+    if (isRunRunning) {
       final isQueued = run.status == 'queued';
       accent = isQueued ? const Color(0xFF06B6D4) : const Color(0xFF38BDF8);
       statusIcon = isQueued ? Icons.schedule_rounded : Icons.sync_rounded;
@@ -1081,6 +1083,10 @@ class _BuildsScreenState extends State<BuildsScreen> {
       accent = const Color(0xFF06B6D4);
       statusIcon = Icons.cloud_upload_rounded;
       statusLabel = '${preBuild.label} • ${preBuild.elapsedLabel}';
+    } else if (run == null) {
+      accent = const Color(0xFF94A3B8);
+      statusIcon = Icons.folder_open_rounded;
+      statusLabel = 'Chưa có build';
     } else if (run.isSuccess) {
       accent = const Color(0xFF22C55E);
       statusIcon = Icons.verified_rounded;
@@ -1100,20 +1106,21 @@ class _BuildsScreenState extends State<BuildsScreen> {
     final isRenamed = widget.monitor.hasCustomDisplayName(item.repoFullName);
     final rel = item.latestRelease;
     final downloadAsset = rel?.primaryDownloadAsset;
-    final loadingLatestErr = widget.monitor.isLoadingReport(run.id);
+    final loadingLatestErr = run != null && widget.monitor.isLoadingReport(run.id);
 
     final cardBg = isDark ? const Color(0xFF111827) : Colors.white;
     final historyBg = isDark ? const Color(0xFF0B1120) : const Color(0xFFF8FAFC);
-    final borderColor = (!isActive && run.isSuccess)
+    final isNeutralBorder = !isActive && (run == null || run.isSuccess);
+    final borderColor = isNeutralBorder
         ? Theme.of(context).dividerColor
         : accent.withValues(alpha: isDark ? 0.55 : 0.45);
 
     final versionText = (rel != null && rel.tagName.isNotEmpty) ? rel.tagName : '';
-    final timeText = _formatTime(run.updatedAt ?? run.createdAt);
+    final timeText = run != null ? _formatTime(run.updatedAt ?? run.createdAt) : '';
 
     Widget? quickAction;
     final hasGeminiLink = widget.monitor.geminiChatUrlFor(item.repoFullName) != null;
-    if (run.isFailure) {
+    if (run != null && run.isFailure) {
       quickAction = Material(
         color: const Color(0xFFEF4444),
         borderRadius: BorderRadius.circular(11),
@@ -1141,7 +1148,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
           ),
         ),
       );
-    } else if (run.isCancelled) {
+    } else if (run != null && run.isCancelled) {
       final isRerunning = _rerunningIds.contains(run.id);
       quickAction = Material(
         color: const Color(0xFFF59E0B),
@@ -1195,7 +1202,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
           borderRadius: BorderRadius.circular(18),
           side: BorderSide(
             color: borderColor,
-            width: (!isActive && run.isSuccess) ? 1.0 : 1.35,
+            width: isNeutralBorder ? 1.0 : 1.35,
           ),
         ),
         clipBehavior: Clip.antiAlias,
@@ -1293,9 +1300,9 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 if (quickAction != null) ...[
                   const SizedBox(width: 8),
                   Tooltip(
-                    message: run.isFailure
+                    message: (run?.isFailure ?? false)
                         ? (hasGeminiLink ? 'Gửi lỗi tới Gemini' : 'Copy lỗi cho AI')
-                        : (run.isCancelled ? 'Chạy lại build' : 'Copy link tải bản mới nhất'),
+                        : ((run?.isCancelled ?? false) ? 'Chạy lại build' : 'Copy link tải bản mới nhất'),
                     child: quickAction,
                   ),
                 ],
@@ -1397,10 +1404,25 @@ class _BuildsScreenState extends State<BuildsScreen> {
                             widget.monitor.ensureReleasesLoaded(item.repoFullName);
                           });
                         }
+                        if (item.recentRuns.isEmpty) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Text(
+                              'Chưa có lần chạy GitHub Actions nào.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          );
+                        }
                         return Column(
                           children: [
                             for (final r in item.recentRuns)
-                              _buildRecentRunItem(r, isLatest: r.id == item.latestRun.id),
+                              _buildRecentRunItem(
+                                r,
+                                isLatest: item.latestRun != null && r.id == item.latestRun!.id,
+                              ),
                           ],
                         );
                       },
@@ -1691,7 +1713,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
 
 class _ProjectOverview {
   final String repoFullName;
-  final WorkflowRunInfo latestRun;
+  final WorkflowRunInfo? latestRun;
   final List<WorkflowRunInfo> recentRuns;
   final ReleaseInfo? latestRelease;
 

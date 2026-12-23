@@ -625,6 +625,7 @@ class _PushScreenState extends State<PushScreen> {
         description: descCtrl.text.trim(),
         isPrivate: isPrivate,
       );
+      await widget.monitor.watchRepo(newRepo.fullName, triggerImmediate: false);
       await widget.onRefreshRepos();
       widget.onRepoSelected(newRepo);
       _showSnack('Đã tạo dự án mới: ${newRepo.fullName}');
