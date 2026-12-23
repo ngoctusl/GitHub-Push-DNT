@@ -32,6 +32,10 @@ class BranchTreeSnapshot {
   });
 }
 
+Future<Archive> _decodeLogZipInIsolate(Uint8List bytes) {
+  return Isolate.run<Archive>(() => ZipDecoder().decodeBytes(bytes));
+}
+
 class GitHubApiService {
   static const String _baseUrl = 'https://api.github.com';
   static const Duration _defaultTimeout = Duration(seconds: 20);
@@ -620,7 +624,7 @@ class GitHubApiService {
     );
     if (bytes == null || bytes.isEmpty) return '';
     try {
-      final archive = await Isolate.run(() => ZipDecoder().decodeBytes(bytes));
+      final archive = await _decodeLogZipInIsolate(bytes);
       final txtFiles = archive.files
           .where((f) => f.isFile && f.name.toLowerCase().endsWith('.txt'))
           .toList();

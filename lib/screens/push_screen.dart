@@ -13,6 +13,41 @@ import '../services/github_api_service.dart';
 import '../services/storage_service.dart';
 import '../services/zip_auto_watcher_service.dart';
 
+Future<Map<String, Uint8List>> _decodePushZipInIsolate(
+  Uint8List zipBytes,
+  bool ignoreJunk,
+) {
+  return Isolate.run<Map<String, Uint8List>>(() {
+    final archive = ZipDecoder().decodeBytes(zipBytes);
+    final out = <String, Uint8List>{};
+    for (final item in archive) {
+      if (!item.isFile) continue;
+      var norm = item.name.replaceAll('\\', '/').trim();
+      while (norm.startsWith('/')) {
+        norm = norm.substring(1);
+      }
+      if (norm.isEmpty) continue;
+      if (ignoreJunk) {
+        final l = norm.toLowerCase();
+        if (l.startsWith('__macosx/') ||
+            l.endsWith('/.ds_store') ||
+            l == '.ds_store' ||
+            l.endsWith('/thumbs.db') ||
+            l == 'thumbs.db' ||
+            l.contains('/.git/') ||
+            l.startsWith('.git/')) {
+          continue;
+        }
+      }
+      final content = item.content;
+      if (content is List<int>) {
+        out[norm] = Uint8List.fromList(content);
+      }
+    }
+    return out;
+  });
+}
+
 class PushScreen extends StatefulWidget {
   final GitHubApiService api;
   final StorageService storage;
@@ -141,35 +176,7 @@ class _PushScreenState extends State<PushScreen> {
     try {
       final zipBytes = await File(zipPath).readAsBytes();
       final ignoreJunk = _ignoreJunkFiles;
-      final rawEntries = await Isolate.run<Map<String, Uint8List>>(() {
-        final archive = ZipDecoder().decodeBytes(zipBytes);
-        final out = <String, Uint8List>{};
-        for (final item in archive) {
-          if (!item.isFile) continue;
-          var norm = item.name.replaceAll('\\', '/').trim();
-          while (norm.startsWith('/')) {
-            norm = norm.substring(1);
-          }
-          if (norm.isEmpty) continue;
-          if (ignoreJunk) {
-            final l = norm.toLowerCase();
-            if (l.startsWith('__macosx/') ||
-                l.endsWith('/.ds_store') ||
-                l == '.ds_store' ||
-                l.endsWith('/thumbs.db') ||
-                l == 'thumbs.db' ||
-                l.contains('/.git/') ||
-                l.startsWith('.git/')) {
-              continue;
-            }
-          }
-          final content = item.content;
-          if (content is List<int>) {
-            out[norm] = Uint8List.fromList(content);
-          }
-        }
-        return out;
-      });
+      final rawEntries = await _decodePushZipInIsolate(zipBytes, ignoreJunk);
 
       if (rawEntries.isEmpty) {
         setState(() {

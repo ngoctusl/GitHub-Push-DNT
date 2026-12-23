@@ -67,6 +67,26 @@ class ZipCleanupResult {
   });
 }
 
+Future<Map<String, Uint8List>> _decodeWatcherZipInIsolate(Uint8List zipBytes) {
+  return Isolate.run<Map<String, Uint8List>>(() {
+    final archive = ZipDecoder().decodeBytes(zipBytes);
+    final out = <String, Uint8List>{};
+    for (final item in archive) {
+      if (!item.isFile) continue;
+      var norm = item.name.replaceAll('\\', '/').trim();
+      while (norm.startsWith('/')) {
+        norm = norm.substring(1);
+      }
+      if (norm.isEmpty || ZipAutoWatcherService._isJunkPath(norm)) continue;
+      final content = item.content;
+      if (content is List<int>) {
+        out[norm] = Uint8List.fromList(content);
+      }
+    }
+    return out;
+  });
+}
+
 class ZipAutoWatcherService extends ChangeNotifier {
 
   final GitHubApiService api;
@@ -875,23 +895,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   Future<bool> _inspectCandidateZip(File file, String sig, {required bool manual}) async {
     try {
       final zipBytes = await file.readAsBytes();
-      final rawEntries = await Isolate.run<Map<String, Uint8List>>(() {
-        final archive = ZipDecoder().decodeBytes(zipBytes);
-        final out = <String, Uint8List>{};
-        for (final item in archive) {
-          if (!item.isFile) continue;
-          var norm = item.name.replaceAll('\\', '/').trim();
-          while (norm.startsWith('/')) {
-            norm = norm.substring(1);
-          }
-          if (norm.isEmpty || _isJunkPath(norm)) continue;
-          final content = item.content;
-          if (content is List<int>) {
-            out[norm] = Uint8List.fromList(content);
-          }
-        }
-        return out;
-      });
+      final rawEntries = await _decodeWatcherZipInIsolate(zipBytes);
 
       if (rawEntries.isEmpty) {
         _processed.add(sig);
