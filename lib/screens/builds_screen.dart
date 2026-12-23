@@ -791,9 +791,14 @@ class _BuildsScreenState extends State<BuildsScreen> {
           );
         }
 
+        bool isEntryActive(_ProjectOverview e) =>
+            e.latestRun.isRunning || widget.monitor.preBuildFor(e.repoFullName) != null;
+
         repoEntries.sort((a, b) {
-          if (a.latestRun.isRunning != b.latestRun.isRunning) {
-            return a.latestRun.isRunning ? -1 : 1;
+          final aActive = isEntryActive(a);
+          final bActive = isEntryActive(b);
+          if (aActive != bActive) {
+            return aActive ? -1 : 1;
           }
           final ta = a.latestRun.updatedAt ??
               a.latestRun.createdAt ??
@@ -804,14 +809,14 @@ class _BuildsScreenState extends State<BuildsScreen> {
           return tb.compareTo(ta);
         });
 
-        final runningCount = repoEntries.where((e) => e.latestRun.isRunning).length;
-        final successCount = repoEntries.where((e) => e.latestRun.isSuccess).length;
-        final failureCount = repoEntries.where((e) => e.latestRun.isFailure).length;
+        final runningCount = repoEntries.where(isEntryActive).length;
+        final successCount = repoEntries.where((e) => !isEntryActive(e) && e.latestRun.isSuccess).length;
+        final failureCount = repoEntries.where((e) => !isEntryActive(e) && e.latestRun.isFailure).length;
 
         final filtered = repoEntries.where((e) {
-          if (_filter == 'running') return e.latestRun.isRunning;
-          if (_filter == 'success') return e.latestRun.isSuccess;
-          if (_filter == 'failure') return e.latestRun.isFailure;
+          if (_filter == 'running') return isEntryActive(e);
+          if (_filter == 'success') return !isEntryActive(e) && e.latestRun.isSuccess;
+          if (_filter == 'failure') return !isEntryActive(e) && e.latestRun.isFailure;
           return true;
         }).toList();
 
@@ -1055,9 +1060,14 @@ class _BuildsScreenState extends State<BuildsScreen> {
     final Color accent;
     final IconData statusIcon;
     final String statusLabel;
+    final preBuild = run.isRunning ? null : widget.monitor.preBuildFor(item.repoFullName);
+    final isActive = run.isRunning || preBuild != null;
     final progressEst = run.isRunning
         ? widget.monitor.estimateBuildProgress(item.repoFullName, run)
         : null;
+    final double? activeProgressRatio = progressEst != null
+        ? (progressEst.percent / 100.0).clamp(0.03, 1.0)
+        : (preBuild != null ? (preBuild.percent / 100.0).clamp(0.03, 1.0) : null);
 
     if (run.isRunning) {
       final isQueued = run.status == 'queued';
@@ -1067,6 +1077,10 @@ class _BuildsScreenState extends State<BuildsScreen> {
       statusLabel = progressEst != null
           ? '$baseLabel ${progressEst.percent}% • ${progressEst.elapsedLabel}'
           : baseLabel;
+    } else if (preBuild != null) {
+      accent = const Color(0xFF06B6D4);
+      statusIcon = Icons.cloud_upload_rounded;
+      statusLabel = '${preBuild.label} • ${preBuild.elapsedLabel}';
     } else if (run.isSuccess) {
       accent = const Color(0xFF22C55E);
       statusIcon = Icons.verified_rounded;
@@ -1090,7 +1104,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
 
     final cardBg = isDark ? const Color(0xFF111827) : Colors.white;
     final historyBg = isDark ? const Color(0xFF0B1120) : const Color(0xFFF8FAFC);
-    final borderColor = run.isSuccess
+    final borderColor = (!isActive && run.isSuccess)
         ? Theme.of(context).dividerColor
         : accent.withValues(alpha: isDark ? 0.55 : 0.45);
 
@@ -1181,7 +1195,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
           borderRadius: BorderRadius.circular(18),
           side: BorderSide(
             color: borderColor,
-            width: run.isSuccess ? 1.0 : 1.35,
+            width: (!isActive && run.isSuccess) ? 1.0 : 1.35,
           ),
         ),
         clipBehavior: Clip.antiAlias,
@@ -1198,7 +1212,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Center(
-                child: run.isRunning
+                child: isActive
                     ? SizedBox(
                         width: 18,
                         height: 18,
@@ -1244,7 +1258,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                               ),
                             ),
                           ),
-                          if (!run.isRunning && versionText.isNotEmpty)
+                          if (!isActive && versionText.isNotEmpty)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
@@ -1263,7 +1277,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                                 ),
                               ),
                             ),
-                          if (!run.isRunning && timeText.isNotEmpty)
+                          if (!isActive && timeText.isNotEmpty)
                             Text(
                               timeText,
                               style: TextStyle(
@@ -1287,13 +1301,13 @@ class _BuildsScreenState extends State<BuildsScreen> {
                 ],
               ],
             ),
-            subtitle: progressEst != null
+            subtitle: activeProgressRatio != null
                 ? Padding(
                     padding: const EdgeInsets.only(top: 9),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(99),
                       child: LinearProgressIndicator(
-                        value: progressEst.percent / 100.0,
+                        value: activeProgressRatio,
                         minHeight: 5.5,
                         backgroundColor: accent.withValues(alpha: 0.18),
                         valueColor: AlwaysStoppedAnimation<Color>(accent),

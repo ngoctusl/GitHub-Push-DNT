@@ -1188,6 +1188,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
     }
 
     item.isPushing = true;
+    monitor.setPreBuildStage(
+      targetRepo.fullName,
+      label: 'Đang đẩy ZIP (${item.changedCount} tệp)',
+      percent: 1,
+      targetVersion: item.detectedVersion,
+      preserveStartTime: false,
+    );
     notifyListeners();
 
     if (enabled) {
@@ -1231,6 +1238,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
         commitMessage: '${isAutoMode ? "Tự động cập nhật" : "Cập nhật"} $verTag(${item.zipName})',
         onProgress: (done, total, stage) {
           final pct = total > 0 ? ((done * 95) ~/ total).clamp(5, 95) : 50;
+          monitor.setPreBuildStage(
+            targetRepo.fullName,
+            label: 'Đẩy code $done/$total tệp',
+            percent: pct,
+            targetVersion: item.detectedVersion,
+            preserveStartTime: true,
+          );
           if (pct - lastNotifPct >= 15 || done == total) {
             lastNotifPct = pct;
             nativeBridge.showAlertNotification(
@@ -1267,6 +1281,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
         lastScanStatus = 'Đã đẩy ${targetRepo.name} (${item.changedCount} tệp, $cleanupNote).';
       }
     } catch (e) {
+      monitor.clearPreBuildStage(targetRepo.fullName);
       // Prevent stuck 0% card & stop re-push loops (HTTP 422 is permanent for this ZIP)
       if (e is GitHubApiException && e.statusCode == 422) {
         _processed.add(item.signature);

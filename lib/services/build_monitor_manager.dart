@@ -20,6 +20,28 @@ class BuildProgressEstimate {
   });
 }
 
+class PreBuildStage {
+  final String label;
+  final int percent;
+  final String? targetVersion;
+  final DateTime startedAt;
+
+  const PreBuildStage({
+    required this.label,
+    required this.percent,
+    required this.startedAt,
+    this.targetVersion,
+  });
+
+  String get elapsedLabel {
+    final sec = DateTime.now().difference(startedAt).inSeconds.clamp(0, 3600);
+    if (sec < 60) return '${sec}s';
+    final m = sec ~/ 60;
+    final s = sec % 60;
+    return '${m}p${s}s';
+  }
+}
+
 class BuildMonitorManager extends ChangeNotifier {
   final GitHubApiService api;
   final StorageService storage;
@@ -48,6 +70,7 @@ class BuildMonitorManager extends ChangeNotifier {
   final Map<String, int> _autoFixAttempts = <String, int>{};
   final Set<int> _autoFixDispatchedRunIds = <int>{};
   final Map<String, int> _lastPushedFilesByRepo = <String, int>{};
+  final Map<String, PreBuildStage> _preBuildByRepo = <String, PreBuildStage>{};
   final Map<int, FailedRunReport> _failedReports = <int, FailedRunReport>{};
   final Set<int> _loadingReportIds = <int>{};
   Set<String> _notifiedKeys = <String>{};
@@ -79,7 +102,56 @@ class BuildMonitorManager extends ChangeNotifier {
     return merged;
   }
 
-  int get activeRunningCount => allRuns.where((r) => r.isRunning).length;
+  PreBuildStage? preBuildFor(String repoFullName) {
+    final stage = _preBuildByRepo[repoFullName];
+    if (stage == null) return null;
+    if (DateTime.now().difference(stage.startedAt) > const Duration(seconds: 95)) {
+      _preBuildByRepo.remove(repoFullName);
+      return null;
+    }
+    return stage;
+  }
+
+  void setPreBuildStage(
+    String repoFullName, {
+    required String label,
+    required int percent,
+    String? targetVersion,
+    bool preserveStartTime = true,
+  }) {
+    final existing = _preBuildByRepo[repoFullName];
+    final startAt = (preserveStartTime && existing != null) ? existing.startedAt : DateTime.now();
+    _preBuildByRepo[repoFullName] = PreBuildStage(
+      label: label,
+      percent: percent.clamp(1, 99),
+      targetVersion: targetVersion ?? existing?.targetVersion,
+      startedAt: startAt,
+    );
+    _syncProgressTickTimer();
+    notifyListeners();
+  }
+
+  void clearPreBuildStage(String repoFullName) {
+    if (_preBuildByRepo.remove(repoFullName) != null) {
+      _syncProgressTickTimer();
+      notifyListeners();
+    }
+  }
+
+  int get activeRunningCount {
+    final activeRepos = <String>{};
+    for (final entry in _runsByRepo.entries) {
+      if (entry.value.isNotEmpty && entry.value.first.isRunning) {
+        activeRepos.add(entry.key);
+      }
+    }
+    for (final repo in _preBuildByRepo.keys.toList()) {
+      if (preBuildFor(repo) != null) {
+        activeRepos.add(repo);
+      }
+    }
+    return activeRepos.length;
+  }
 
   List<WorkflowRunInfo> runsForRepo(String repoFullName) =>
       List.unmodifiable(_runsByRepo[repoFullName] ?? const <WorkflowRunInfo>[]);
@@ -528,6 +600,13 @@ class BuildMonitorManager extends ChangeNotifier {
     if (pushedFilesCount != null && pushedFilesCount > 0) {
       _lastPushedFilesByRepo[fullName] = pushedFilesCount;
     }
+    setPreBuildStage(
+      fullName,
+      label: 'Đã đẩy • Chờ build',
+      percent: 2,
+      targetVersion: targetVersion,
+      preserveStartTime: true,
+    );
     await nativeBridge.requestNotificationPermission();
     await watchRepo(fullName, triggerImmediate: false);
     final repoName = fullName.split('/').last;
@@ -708,6 +787,9 @@ class BuildMonitorManager extends ChangeNotifier {
       }
 
       _runsByRepo[fullName] = sorted;
+      if (latest.isRunning) {
+        _preBuildByRepo.remove(fullName);
+      }
 
       final stateBucket = latest.isRunning
           ? 'running'
