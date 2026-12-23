@@ -2787,6 +2787,43 @@ class GeminiPlatformView(
     private var pendingAutoDownload: Boolean = false
     private var awaitingLoadToSend: Boolean = false
     private var lastReportedUrl: String = ""
+    private var zipKeepAliveRunnable: Runnable? = null
+    private var zipKeepAliveDeadlineMs: Long = 0L
+
+    private fun stopZipKeepAlive() {
+        zipKeepAliveRunnable?.let { mainHandler.removeCallbacks(it) }
+        zipKeepAliveRunnable = null
+        zipKeepAliveDeadlineMs = 0L
+    }
+
+    private fun startZipKeepAlive() {
+        stopZipKeepAlive()
+        zipKeepAliveDeadlineMs = System.currentTimeMillis() + 360_000L
+        val r = object : Runnable {
+            override fun run() {
+                if (activeInstance !== this@GeminiPlatformView || System.currentTimeMillis() > zipKeepAliveDeadlineMs) {
+                    stopZipKeepAlive()
+                    return
+                }
+                try {
+                    webView.onResume()
+                    webView.resumeTimers()
+                    webView.evaluateJavascript(
+                        "(function(){ if (window.__dntZipDownloadStarted) return 'done'; if (window.__dntPollZipOnce) window.__dntPollZipOnce(); return 'wait'; })()"
+                    ) { res ->
+                        if (res != null && res.contains("done")) {
+                            stopZipKeepAlive()
+                        }
+                    }
+                } catch (_: Exception) {}
+                if (zipKeepAliveRunnable != null) {
+                    mainHandler.postDelayed(this, 3000L)
+                }
+            }
+        }
+        zipKeepAliveRunnable = r
+        mainHandler.postDelayed(r, 3000L)
+    }
 
     private fun reportUrl(url: String?) {
         val u = (url ?: "").trim()
@@ -3259,15 +3296,20 @@ class GeminiPlatformView(
             "        if (window.__dntErrZipTimer) { clearInterval(window.__dntErrZipTimer); window.__dntErrZipTimer = null; }",
             "        window.__dntZipDownloadStarted = false;",
             "        let dlTicks = 0;",
+            "        let lastPollMs = 0;",
             "        let sentNode = null;",
             "        let firstChipTick = -1;",
             "        let dlClickTries = 0;",
             "        let lastDlClickTick = -10;",
-            "        window.__dntErrZipTimer = setInterval(function(){",
+            "        window.__dntPollZipOnce = function(){",
+            "          const nowMs = Date.now();",
+            "          if (nowMs - lastPollMs < 1800) return;",
+            "          lastPollMs = nowMs;",
             "          dlTicks++;",
             "          if (window.__dntZipDownloadStarted) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
+            "            window.__dntPollZipOnce = null;",
             "            return;",
             "          }",
             "          if (!sentNode || !document.contains(sentNode)) {",
@@ -3313,6 +3355,7 @@ class GeminiPlatformView(
             "              if (dlClickTries >= 3) {",
             "                clearInterval(window.__dntErrZipTimer);",
             "                window.__dntErrZipTimer = null;",
+            "                window.__dntPollZipOnce = null;",
             "              }",
             "              return;",
             "            }",
@@ -3320,8 +3363,10 @@ class GeminiPlatformView(
             "          if (dlTicks >= 140) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
+            "            window.__dntPollZipOnce = null;",
             "          }",
-            "        }, 2500);",
+            "        };",
+            "        window.__dntErrZipTimer = setInterval(window.__dntPollZipOnce, 2500);",
             "      }",
             "    }, 750);",
             "  } else if (attempts >= 50) { clearInterval(timer); try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptFailed) window.DntZipBlobBridge.onPromptFailed('không mở được ô nhập Gemini'); } catch (e) {} }",
@@ -3329,11 +3374,15 @@ class GeminiPlatformView(
             "})();"
         ).joinToString("\n")
         webView.evaluateJavascript(js, null)
+        if (autoDownloadZip) {
+            startZipKeepAlive()
+        }
     }
 
     override fun getView(): View = webView
 
     override fun dispose() {
+        stopZipKeepAlive()
         if (activeInstance === this) activeInstance = null
         mainHandler.removeCallbacksAndMessages(null)
         try { webView.destroy() } catch (_: Exception) {}
@@ -4113,6 +4162,10 @@ object GeminiBackgroundWorker {
                     try {
                         cur.onResume()
                         cur.resumeTimers()
+                        cur.evaluateJavascript(
+                            "if (window.__dntPollZipOnce && !window.__dntZipDownloadStarted) window.__dntPollZipOnce();",
+                            null
+                        )
                     } catch (_: Exception) {}
                     if (isRunning) {
                         mainHandler.postDelayed(this, 3000L)
@@ -4484,15 +4537,20 @@ object GeminiBackgroundWorker {
             "        if (window.__dntErrZipTimer) { clearInterval(window.__dntErrZipTimer); window.__dntErrZipTimer = null; }",
             "        window.__dntZipDownloadStarted = false;",
             "        let dlTicks = 0;",
+            "        let lastPollMs = 0;",
             "        let sentNode = null;",
             "        let firstChipTick = -1;",
             "        let dlClickTries = 0;",
             "        let lastDlClickTick = -10;",
-            "        window.__dntErrZipTimer = setInterval(function(){",
+            "        window.__dntPollZipOnce = function(){",
+            "          const nowMs = Date.now();",
+            "          if (nowMs - lastPollMs < 1800) return;",
+            "          lastPollMs = nowMs;",
             "          dlTicks++;",
             "          if (window.__dntZipDownloadStarted) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
+            "            window.__dntPollZipOnce = null;",
             "            return;",
             "          }",
             "          if (!sentNode || !document.contains(sentNode)) {",
@@ -4538,6 +4596,7 @@ object GeminiBackgroundWorker {
             "              if (dlClickTries >= 3) {",
             "                clearInterval(window.__dntErrZipTimer);",
             "                window.__dntErrZipTimer = null;",
+            "                window.__dntPollZipOnce = null;",
             "              }",
             "              return;",
             "            }",
@@ -4545,8 +4604,10 @@ object GeminiBackgroundWorker {
             "          if (dlTicks >= 140) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
+            "            window.__dntPollZipOnce = null;",
             "          }",
-            "        }, 2500);",
+            "        };",
+            "        window.__dntErrZipTimer = setInterval(window.__dntPollZipOnce, 2500);",
             "      }",
             "    }, 750);",
             "  } else if (attempts >= 50) { clearInterval(timer); try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptFailed) window.DntZipBlobBridge.onPromptFailed('không mở được ô nhập Gemini'); } catch (e) {} }",
