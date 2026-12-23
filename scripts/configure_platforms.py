@@ -1304,7 +1304,7 @@ class BuildMonitorService : Service() {
                     context = this,
                     id = NOTIF_ID_SERVICE,
                     title = "Gemini đang tự sửa lỗi nền",
-                    body = "Đang gửi báo cáo lỗi vào khung chat • Chờ tải tệp ZIP mới...",
+                    body = "1/3 Đang mở khung chat Gemini...",
                     status = "building",
                     openTab = "gemini",
                     progress = -1,
@@ -3197,7 +3197,8 @@ class GeminiPlatformView(
             "        if (window.__dntLastSendClickMs && (nowClick - window.__dntLastSendClickMs) < 3500) return;",
             "        window.__dntLastSendClickMs = nowClick;",
             "        clickedThisRound = true;",
-            "        try { btn.click(); } catch (e) {}",
+            "        try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onStepStatus) window.DntZipBlobBridge.onStepStatus('2/3 Đã điền lỗi • Đang bấm Gửi...'); } catch (e) {}",
+            "        dispatchRealClick(btn);",
             "        return;",
             "      }",
             "      if (waitTicks >= 10) {",
@@ -3222,7 +3223,7 @@ class GeminiPlatformView(
             "        insertIntoEditor(curEl, promptText);",
             "        setTimeout(function(){",
             "          const b2 = findSendBtn();",
-            "          if (b2) { window.__dntLastSendClickMs = Date.now(); clickedThisRound = true; try { b2.click(); } catch (e) {} }",
+            "          if (b2) { window.__dntLastSendClickMs = Date.now(); clickedThisRound = true; dispatchRealClick(b2); }",
             "          else { try { curEl.focus(); curEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })); } catch (e) {} }",
             "        }, 500);",
             "      }",
@@ -3773,13 +3774,30 @@ object GeminiBackgroundWorker {
         }
 
         @JavascriptInterface
+        fun onStepStatus(stepText: String) {
+            try {
+                if (stepText.isBlank()) return
+                BuildMonitorService.postBuildAlertNotification(
+                    context = context,
+                    id = BuildMonitorService.NOTIF_ID_SERVICE,
+                    title = "Gemini đang tự sửa lỗi nền",
+                    body = stepText,
+                    status = "building",
+                    openTab = "gemini",
+                    progress = -1,
+                    silentUpdate = true
+                )
+            } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
         fun onPromptSent() {
             try {
                 BuildMonitorService.postBuildAlertNotification(
                     context = context,
                     id = BuildMonitorService.NOTIF_ID_SERVICE,
                     title = "Gemini đang tự sửa lỗi nền",
-                    body = "Đã xác nhận gửi lỗi sang Gemini • Đang chờ tạo & tải tệp ZIP...",
+                    body = "3/3 Đã gửi lỗi thành công • Đang chờ tạo & tải tệp ZIP...",
                     status = "building",
                     openTab = "gemini",
                     progress = -1,
@@ -4369,7 +4387,8 @@ object GeminiBackgroundWorker {
             "        if (window.__dntLastSendClickMs && (nowClick - window.__dntLastSendClickMs) < 3500) return;",
             "        window.__dntLastSendClickMs = nowClick;",
             "        clickedThisRound = true;",
-            "        try { btn.click(); } catch (e) {}",
+            "        try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onStepStatus) window.DntZipBlobBridge.onStepStatus('2/3 Đã điền lỗi • Đang bấm Gửi...'); } catch (e) {}",
+            "        dispatchRealClick(btn);",
             "        return;",
             "      }",
             "      if (waitTicks >= 10) {",
@@ -4394,7 +4413,7 @@ object GeminiBackgroundWorker {
             "        insertIntoEditor(curEl, promptText);",
             "        setTimeout(function(){",
             "          const b2 = findSendBtn();",
-            "          if (b2) { window.__dntLastSendClickMs = Date.now(); clickedThisRound = true; try { b2.click(); } catch (e) {} }",
+            "          if (b2) { window.__dntLastSendClickMs = Date.now(); clickedThisRound = true; dispatchRealClick(b2); }",
             "          else { try { curEl.focus(); curEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })); } catch (e) {} }",
             "        }, 500);",
             "      }",

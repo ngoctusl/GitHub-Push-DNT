@@ -68,6 +68,7 @@ class BuildMonitorManager extends ChangeNotifier {
   Map<String, bool> _pruneArtifactsByRepo = <String, bool>{};
   bool _autoFixWithGemini = false;
   final Map<String, int> _autoFixAttempts = <String, int>{};
+  final Map<String, DateTime> _autoFixAttemptAt = <String, DateTime>{};
   final Set<int> _autoFixDispatchedRunIds = <int>{};
   final Map<String, int> _lastPushedFilesByRepo = <String, int>{};
   final Map<String, PreBuildStage> _preBuildByRepo = <String, PreBuildStage>{};
@@ -882,13 +883,19 @@ class BuildMonitorManager extends ChangeNotifier {
               openTab: 'projects',
             );
             final chatUrl = geminiChatUrlFor(fullName);
+            final lastAtt = _autoFixAttemptAt[fullName];
+            if (lastAtt != null && DateTime.now().difference(lastAtt) > const Duration(minutes: 15)) {
+              _autoFixAttempts.remove(fullName);
+              _autoFixAttemptAt.remove(fullName);
+            }
             final tries = _autoFixAttempts[fullName] ?? 0;
             if (_autoFixWithGemini &&
                 chatUrl != null &&
-                tries < 2 &&
+                tries < 3 &&
                 !_autoFixDispatchedRunIds.contains(latest.id)) {
               _autoFixDispatchedRunIds.add(latest.id);
               _autoFixAttempts[fullName] = tries + 1;
+              _autoFixAttemptAt[fullName] = DateTime.now();
               await nativeBridge.sendErrorToGeminiTab(
                 url: chatUrl,
                 prompt: report.aiReadyPrompt,
