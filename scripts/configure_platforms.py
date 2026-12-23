@@ -3277,7 +3277,7 @@ class GeminiPlatformView(
             "        }, 2500);",
             "      }",
             "    }, 750);",
-            "  } else if (attempts >= 35) { clearInterval(timer); }",
+            "  } else if (attempts >= 50) { clearInterval(timer); try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptFailed) window.DntZipBlobBridge.onPromptFailed('không mở được ô nhập Gemini'); } catch (e) {} }",
             "}, 700);",
             "})();"
         ).joinToString("\n")
@@ -3329,7 +3329,8 @@ object GeminiBackgroundWorker {
     private const val CHROME_MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private const val PREFS_NAME = "dnt_gemini_bg_autofix_prefs"
-    private const val MAX_ATTEMPTS = 2
+    private const val MAX_ATTEMPTS = 3
+    private const val ATTEMPTS_WINDOW_MS = 15 * 60_000L
     private const val TIMEOUT_MS = 360_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -3817,23 +3818,34 @@ object GeminiBackgroundWorker {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .remove("attempts_$repoFullName")
+                .remove("attempts_ts_$repoFullName")
                 .apply()
         } catch (_: Exception) {}
     }
 
     private fun getAttempts(context: Context, repoFullName: String): Int {
         return try {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getInt("attempts_$repoFullName", 0)
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val ts = prefs.getLong("attempts_ts_$repoFullName", 0L)
+            if (ts <= 0L || (System.currentTimeMillis() - ts) > ATTEMPTS_WINDOW_MS) {
+                prefs.edit()
+                    .remove("attempts_$repoFullName")
+                    .remove("attempts_ts_$repoFullName")
+                    .apply()
+                0
+            } else {
+                prefs.getInt("attempts_$repoFullName", 0)
+            }
         } catch (_: Exception) { 0 }
     }
 
     private fun markAttempt(context: Context, repoFullName: String, runId: Long) {
         try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val next = prefs.getInt("attempts_$repoFullName", 0) + 1
+            val cur = getAttempts(context, repoFullName)
             prefs.edit()
-                .putInt("attempts_$repoFullName", next)
+                .putInt("attempts_$repoFullName", cur + 1)
+                .putLong("attempts_ts_$repoFullName", System.currentTimeMillis())
                 .putBoolean("sent_run_$runId", true)
                 .apply()
         } catch (_: Exception) {}
@@ -3985,7 +3997,21 @@ object GeminiBackgroundWorker {
                         CookieManager.getInstance().flush()
                     } catch (_: Exception) {}
                     val u = (url ?: "").lowercase()
-                    if (!injected && u.contains("gemini.google.com")) {
+                    if (!injected && u.contains("accounts.google.com")) {
+                        injected = true
+                        savePendingFallback(chatUrl, prompt)
+                        BuildMonitorService.postBuildAlertNotification(
+                            context = context.applicationContext,
+                            id = 9899,
+                            title = "Chưa tự gửi được lỗi sang Gemini",
+                            body = "Phiên đăng nhập Gemini hết hạn • Chạm để đăng nhập lại",
+                            status = "error",
+                            openTab = "gemini",
+                            progress = -1,
+                            silentUpdate = false
+                        )
+                        mainHandler.post { finishAndCleanup(onFinished) }
+                    } else if (!injected && u.contains("gemini.google.com")) {
                         injected = true
                         injectPromptAndWatchZip(wv, prompt, autoDownloadZip)
                     }
@@ -4421,7 +4447,7 @@ object GeminiBackgroundWorker {
             "        }, 2500);",
             "      }",
             "    }, 750);",
-            "  } else if (attempts >= 35) { clearInterval(timer); }",
+            "  } else if (attempts >= 50) { clearInterval(timer); try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onPromptFailed) window.DntZipBlobBridge.onPromptFailed('không mở được ô nhập Gemini'); } catch (e) {} }",
             "}, 700);",
             "})();"
         ).joinToString("\n")
