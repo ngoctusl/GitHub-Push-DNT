@@ -1075,7 +1075,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
       statusIcon = isQueued ? Icons.schedule_rounded : Icons.sync_rounded;
       final baseLabel = isQueued ? 'Chờ build' : 'Đang build';
       statusLabel = progressEst != null
-          ? '$baseLabel ${progressEst.percent}% • ${progressEst.elapsedLabel}'
+          ? '$baseLabel ${progressEst.percent}% • ${progressEst.remainingLabel}'
           : baseLabel;
     } else if (preBuild != null) {
       accent = const Color(0xFF06B6D4);

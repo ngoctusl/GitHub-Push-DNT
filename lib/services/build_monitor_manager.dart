@@ -9,12 +9,14 @@ import 'storage_service.dart';
 class BuildProgressEstimate {
   final int percent;
   final String elapsedLabel;
+  final String remainingLabel;
   final int avgSeconds;
   final bool isQueued;
 
   const BuildProgressEstimate({
     required this.percent,
     required this.elapsedLabel,
+    required this.remainingLabel,
     required this.avgSeconds,
     required this.isQueued,
   });
@@ -468,6 +470,14 @@ class BuildMonitorManager extends ChangeNotifier {
     return '${mins}p${rem.toString().padLeft(2, '0')}s';
   }
 
+  static String formatRemaining(int remainingSeconds) {
+    if (remainingSeconds <= 5) return 'Sắp xong';
+    if (remainingSeconds < 60) return '~${remainingSeconds}s';
+    final mins = remainingSeconds ~/ 60;
+    final rem = remainingSeconds % 60;
+    return '~${mins}p${rem.toString().padLeft(2, '0')}s';
+  }
+
   /// Estimates live build percentage from this repo's historical successful build durations.
   BuildProgressEstimate estimateBuildProgress(String fullName, WorkflowRunInfo run) {
     final runs = _runsByRepo[fullName] ?? const <WorkflowRunInfo>[];
@@ -499,9 +509,11 @@ class BuildMonitorManager extends ChangeNotifier {
       pct = 98;
     }
 
+    final remainingSec = avgSec - elapsed;
     return BuildProgressEstimate(
       percent: pct,
       elapsedLabel: formatElapsed(elapsed),
+      remainingLabel: formatRemaining(remainingSec),
       avgSeconds: avgSec,
       isQueued: isQueued,
     );
@@ -535,7 +547,7 @@ class BuildMonitorManager extends ChangeNotifier {
           nativeBridge.showAlertNotification(
             id: _repoNotifId(fullName),
             title: displayNameFor(fullName),
-            body: '${est.percent}% (${est.elapsedLabel}) • $transition',
+            body: '${est.percent}% (${est.remainingLabel}) • $transition',
             status: 'building',
             isError: false,
             openTab: 'projects',
@@ -809,7 +821,7 @@ class BuildMonitorManager extends ChangeNotifier {
             await nativeBridge.showAlertNotification(
               id: _repoNotifId(fullName),
               title: displayNameFor(fullName),
-              body: '${est.percent}% (${est.elapsedLabel}) • $transition',
+              body: '${est.percent}% (${est.remainingLabel}) • $transition',
               status: 'building',
               isError: false,
               openTab: 'projects',
@@ -1039,6 +1051,7 @@ class BuildMonitorManager extends ChangeNotifier {
         'transition': transition,
         'percent': est.percent,
         'elapsedLabel': est.elapsedLabel,
+        'remainingLabel': est.remainingLabel,
         'isQueued': est.isQueued,
         'autoFixWithGemini': _autoFixWithGemini,
         'geminiChatUrl': geminiChatUrlFor(fullName) ?? '',

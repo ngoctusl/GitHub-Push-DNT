@@ -423,6 +423,13 @@ class BuildMonitorService : Service() {
             return if (m > 0) "${m}p${r}s" else "${r}s"
         }
 
+        fun formatRemainingSec(remainingSec: Long): String {
+            if (remainingSec <= 5L) return "Sắp xong"
+            val m = remainingSec / 60L
+            val r = remainingSec % 60L
+            return if (m > 0L) "~${m}p${r.toString().padStart(2, '0')}s" else "~${r}s"
+        }
+
         fun postBuildAlertNotification(
             context: Context,
             id: Int,
@@ -1181,8 +1188,10 @@ class BuildMonitorService : Service() {
                     98
                 }
                 val elapsedLabel = formatElapsedSec(elapsed)
+                val remainingLabel = formatRemainingSec(avgSec.toLong() - elapsed)
                 obj.put("percent", pct)
                 obj.put("elapsedLabel", elapsedLabel)
+                obj.put("remainingLabel", remainingLabel)
                 obj.put("isQueued", lastQueued)
                 remaining.put(obj)
 
@@ -1190,7 +1199,7 @@ class BuildMonitorService : Service() {
                     context = this,
                     id = notifId,
                     title = displayName,
-                    body = "$pct% ($elapsedLabel) • $transition",
+                    body = "$pct% ($remainingLabel) • $transition",
                     status = "building",
                     openTab = "projects",
                     progress = pct,
@@ -1246,11 +1255,12 @@ class BuildMonitorService : Service() {
             val next = remaining.optJSONObject(0)
             if (next != null) {
                 val nextId = next.optInt("notifId", NOTIF_ID_SERVICE)
+                val nextTime = next.optString("remainingLabel", "").ifEmpty { next.optString("elapsedLabel", "~2p") }
                 val nextNotif = postBuildAlertNotification(
                     context = this,
                     id = nextId,
                     title = next.optString("displayName", "GitHub Push - DNT"),
-                    body = "${next.optInt("percent", 5)}% (${next.optString("elapsedLabel", "0s")}) • ${next.optString("transition", "")}",
+                    body = "${next.optInt("percent", 5)}% ($nextTime) • ${next.optString("transition", "")}",
                     status = "building",
                     openTab = "projects",
                     progress = next.optInt("percent", 5),
@@ -1327,13 +1337,13 @@ class BuildMonitorService : Service() {
         val fgId = first.optInt("notifId", NOTIF_ID_SERVICE)
         val fgTitle = first.optString("displayName", "GitHub Push - DNT")
         val fgPct = first.optInt("percent", 5)
-        val fgElapsed = first.optString("elapsedLabel", "0s")
+        val fgTime = first.optString("remainingLabel", "").ifEmpty { first.optString("elapsedLabel", "~2p") }
         val fgTransition = first.optString("transition", "#${first.optInt("runNumber", 0)}")
         val notification = postBuildAlertNotification(
             context = this,
             id = fgId,
             title = fgTitle,
-            body = "$fgPct% ($fgElapsed) • $fgTransition",
+            body = "$fgPct% ($fgTime) • $fgTransition",
             status = "building",
             openTab = "projects",
             progress = fgPct,

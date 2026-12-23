@@ -334,7 +334,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           builder: (ctx) => AlertDialog(
             title: const Text('Dự án đang có build chạy'),
             content: Text(
-              '${matched.name} đang chạy build #${activeRun.runNumber} (${est.percent}% • ${est.elapsedLabel}).\n\n$cancelNote\n\nBạn vẫn muốn đẩy bản mới lên ngay?',
+              '${matched.name} đang chạy build #${activeRun.runNumber} (${est.percent}% • ${est.remainingLabel}).\n\n$cancelNote\n\nBạn vẫn muốn đẩy bản mới lên ngay?',
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Đợi build xong')),
