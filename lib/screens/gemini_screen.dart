@@ -220,10 +220,10 @@ class _GeminiScreenState extends State<GeminiScreen> {
                         const SizedBox(height: 4),
                         Text(
                           latestRun.isRunning
-                              ? 'Trạng thái: Đang build #${latestRun.runNumber}'
+                              ? 'Trạng thái: Build ${widget.monitor.targetVersionForRun(latestRun) ?? '#${latestRun.runNumber}'}'
                               : (latestRun.isSuccess
-                                  ? 'Trạng thái: Build #${latestRun.runNumber} thành công'
-                                  : 'Trạng thái: Build #${latestRun.runNumber} bị lỗi/hủy'),
+                                  ? 'Trạng thái: Build ${widget.monitor.targetVersionForRun(latestRun) ?? '#${latestRun.runNumber}'} thành công'
+                                  : 'Trạng thái: Build ${widget.monitor.targetVersionForRun(latestRun) ?? '#${latestRun.runNumber}'} bị lỗi/hủy'),
                           style: TextStyle(
                             fontSize: 11.5,
                             color: latestRun.isRunning

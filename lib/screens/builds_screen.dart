@@ -694,6 +694,17 @@ class _BuildsScreenState extends State<BuildsScreen> {
     }
   }
 
+  static String _cleanCommitTitle(String raw) {
+    final first = raw.split('\n').first.trim();
+    final cleaned = first
+        .replaceFirst(
+          RegExp(r'^(?:Tự động cập nhật|Cập nhật từ|Cập nhật)\s+', caseSensitive: false),
+          '',
+        )
+        .trim();
+    return cleaned.isNotEmpty ? cleaned : first;
+  }
+
   String _formatTime(DateTime? dt) {
     if (dt == null) return '';
     final local = dt.toLocal();
@@ -1101,18 +1112,27 @@ class _BuildsScreenState extends State<BuildsScreen> {
         ? (progressEst.percent / 100.0).clamp(0.03, 1.0)
         : (preBuild != null ? (preBuild.percent / 100.0).clamp(0.03, 1.0) : null);
 
+    String activeVersionText = '';
+    if (isRunRunning) {
+      activeVersionText = widget.monitor.targetVersionForRun(run) ?? '#${run.runNumber}';
+    } else if (preBuild != null && (preBuild.targetVersion ?? '').trim().isNotEmpty) {
+      final tv = preBuild.targetVersion!.trim();
+      activeVersionText = tv.startsWith('v') || tv.startsWith('V') ? tv : 'v$tv';
+    }
+
     if (isRunRunning) {
       final isQueued = run.status == 'queued';
       accent = isQueued ? const Color(0xFF06B6D4) : const Color(0xFF38BDF8);
       statusIcon = isQueued ? Icons.schedule_rounded : Icons.sync_rounded;
-      final baseLabel = isQueued ? 'Chờ build' : 'Đang build';
+      final baseLabel = isQueued ? 'Chờ $activeVersionText' : 'Build $activeVersionText';
       statusLabel = progressEst != null
-          ? '$baseLabel ${progressEst.percent}% • ${progressEst.remainingLabel}'
+          ? '$baseLabel • ${progressEst.percent}% • ${progressEst.remainingLabel}'
           : baseLabel;
     } else if (preBuild != null) {
       accent = const Color(0xFF06B6D4);
       statusIcon = Icons.cloud_upload_rounded;
-      statusLabel = '${preBuild.label} • ${preBuild.elapsedLabel}';
+      final preTitle = activeVersionText.isNotEmpty ? 'Build $activeVersionText' : preBuild.label;
+      statusLabel = '$preTitle • ${preBuild.elapsedLabel}';
     } else if (run == null) {
       accent = const Color(0xFF94A3B8);
       statusIcon = Icons.folder_open_rounded;
@@ -1146,15 +1166,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
         : accent.withValues(alpha: isDark ? 0.55 : 0.45);
 
     final versionText = (rel != null && rel.tagName.isNotEmpty) ? rel.tagName : '';
-    String activeVersionText = '';
-    if (isRunRunning) {
-      final vm = RegExp(r'v?(\d+\.\d+(?:\.\d+)?)').firstMatch(run.commitMessage);
-      activeVersionText = vm != null ? 'v${vm.group(1)}' : '#${run.runNumber}';
-    } else if (preBuild != null && (preBuild.targetVersion ?? '').trim().isNotEmpty) {
-      final tv = preBuild.targetVersion!.trim();
-      activeVersionText = tv.startsWith('v') || tv.startsWith('V') ? tv : 'v$tv';
-    }
-    final displayVersionText = isActive ? activeVersionText : versionText;
+    final displayVersionText = isActive ? '' : versionText;
     final timeText = run != null ? _formatTime(run.updatedAt ?? run.createdAt) : '';
 
     Widget? quickAction;
@@ -1320,8 +1332,10 @@ class _BuildsScreenState extends State<BuildsScreen> {
                                 displayVersionText,
                                 style: TextStyle(
                                   fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+                                  color: isActive
+                                      ? accent
+                                      : Theme.of(context).colorScheme.onSurfaceVariant,
                                 ),
                               ),
                             ),
@@ -1548,7 +1562,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            r.commitMessage.split('\n').first,
+                            _cleanCommitTitle(r.commitMessage),
                             style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

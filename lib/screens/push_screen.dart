@@ -277,6 +277,7 @@ class _PushScreenState extends State<PushScreen> {
       // Verify ZIP project identity & version against target GitHub repo
       String? checkLevel;
       String? checkMsg;
+      String? detectedVer;
       try {
         String? localName;
         String? localVer;
@@ -284,6 +285,10 @@ class _PushScreenState extends State<PushScreen> {
           final txt = utf8.decode(mappedLocal['pubspec.yaml']!, allowMalformed: true);
           localName = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true).firstMatch(txt)?.group(1)?.trim();
           localVer = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:\+[0-9]+)?)', multiLine: true).firstMatch(txt)?.group(1)?.trim();
+        } else if (mappedLocal.containsKey('app/build.gradle.kts') || mappedLocal.containsKey('app/build.gradle')) {
+          final gKey = mappedLocal.containsKey('app/build.gradle.kts') ? 'app/build.gradle.kts' : 'app/build.gradle';
+          final txt = utf8.decode(mappedLocal[gKey]!, allowMalformed: true);
+          localVer = RegExp(r'versionName\s*=?\s*[\x22\x27]([0-9]+\.[0-9]+(?:\.[0-9]+)?)[\x22\x27]').firstMatch(txt)?.group(1)?.trim();
         } else if (mappedLocal.containsKey('manifest.json')) {
           final txt = utf8.decode(mappedLocal['manifest.json']!, allowMalformed: true);
           localName = RegExp(r'"name"\s*:\s*"([^"]+)"').firstMatch(txt)?.group(1)?.trim();
@@ -300,6 +305,10 @@ class _PushScreenState extends State<PushScreen> {
           final rTxt = await widget.api.getFileTextContent(repo.owner, repo.name, widget.selectedBranch, 'pubspec.yaml');
           remoteName = RegExp(r'^name:\s*([a-zA-Z0-9_.\-]+)', multiLine: true).firstMatch(rTxt)?.group(1)?.trim();
           remoteVer = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:\+[0-9]+)?)', multiLine: true).firstMatch(rTxt)?.group(1)?.trim();
+        } else if (remoteShas.containsKey('app/build.gradle.kts') || remoteShas.containsKey('app/build.gradle')) {
+          final gKey = remoteShas.containsKey('app/build.gradle.kts') ? 'app/build.gradle.kts' : 'app/build.gradle';
+          final rTxt = await widget.api.getFileTextContent(repo.owner, repo.name, widget.selectedBranch, gKey);
+          remoteVer = RegExp(r'versionName\s*=?\s*[\x22\x27]([0-9]+\.[0-9]+(?:\.[0-9]+)?)[\x22\x27]').firstMatch(rTxt)?.group(1)?.trim();
         } else if (remoteShas.containsKey('manifest.json')) {
           final rTxt = await widget.api.getFileTextContent(repo.owner, repo.name, widget.selectedBranch, 'manifest.json');
           remoteName = RegExp(r'"name"\s*:\s*"([^"]+)"').firstMatch(rTxt)?.group(1)?.trim();
@@ -310,6 +319,7 @@ class _PushScreenState extends State<PushScreen> {
           remoteVer = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(rTxt)?.group(1)?.trim();
         }
 
+        detectedVer = localVer;
         final nameMismatch = localName != null &&
             remoteName != null &&
             ZipAutoWatcherService.normalizeSlug(localName) != ZipAutoWatcherService.normalizeSlug(remoteName);
@@ -337,7 +347,8 @@ class _PushScreenState extends State<PushScreen> {
 
       final baseName = p.basenameWithoutExtension(zipName);
       if (_commitController.text.trim().isEmpty) {
-        _commitController.text = 'Cập nhật từ $baseName';
+        final verTag = (detectedVer != null && detectedVer.isNotEmpty) ? 'v$detectedVer ' : '';
+        _commitController.text = verTag.isNotEmpty ? '$verTag($baseName)' : baseName;
       }
 
       setState(() {

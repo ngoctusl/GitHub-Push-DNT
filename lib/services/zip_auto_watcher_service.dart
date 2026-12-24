@@ -422,9 +422,29 @@ class ZipAutoWatcherService extends ChangeNotifier {
           .firstMatch(text);
       if (m != null) return m.group(1);
     }
+    for (final gradlePath in const [
+      'app/build.gradle.kts',
+      'app/build.gradle',
+      'build.gradle.kts',
+      'build.gradle',
+    ]) {
+      final gradleBytes = files[gradlePath];
+      if (gradleBytes != null) {
+        final text = utf8.decode(gradleBytes, allowMalformed: true);
+        final m = RegExp(r'versionName\s*=?\s*[\x22\x27]([0-9]+\.[0-9]+(?:\.[0-9]+)?)[\x22\x27]')
+            .firstMatch(text);
+        if (m != null) return m.group(1);
+      }
+    }
     final manifestBytes = files['manifest.json'];
     if (manifestBytes != null) {
       final text = utf8.decode(manifestBytes, allowMalformed: true);
+      final m = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(text);
+      if (m != null) return m.group(1);
+    }
+    final pkgBytes = files['package.json'];
+    if (pkgBytes != null) {
+      final text = utf8.decode(pkgBytes, allowMalformed: true);
       final m = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(text);
       if (m != null) return m.group(1);
     }
@@ -1239,7 +1259,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
         repo: targetRepo.name,
         branch: targetRepo.defaultBranch,
         files: item.stagedFiles,
-        commitMessage: '${isAutoMode ? "Tự động cập nhật" : "Cập nhật"} $verTag(${item.zipName})',
+        commitMessage: verTag.isNotEmpty ? '$verTag(${item.zipName})' : item.zipName,
         onProgress: (done, total, stage) {
           final pct = total > 0 ? ((done * 95) ~/ total).clamp(5, 95) : 50;
           monitor.setPreBuildStage(

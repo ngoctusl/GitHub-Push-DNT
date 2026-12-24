@@ -74,6 +74,9 @@ class BuildMonitorManager extends ChangeNotifier {
   final Set<int> _autoFixDispatchedRunIds = <int>{};
   final Map<String, int> _lastPushedFilesByRepo = <String, int>{};
   final Map<String, PreBuildStage> _preBuildByRepo = <String, PreBuildStage>{};
+  final Map<int, String?> _resolvedVersionByRunId = <int, String?>{};
+  final Map<String, String> _versionFileByRepo = <String, String>{};
+  final Set<int> _resolvingVersionRunIds = <int>{};
   final Map<int, FailedRunReport> _failedReports = <int, FailedRunReport>{};
   final Set<int> _loadingReportIds = <int>{};
   Set<String> _notifiedKeys = <String>{};
@@ -550,7 +553,7 @@ class BuildMonitorManager extends ChangeNotifier {
           if (!latest.isRunning) continue;
           final fullName = entry.key;
           final prevVer = _latestReleaseByRepo[fullName]?.tagName;
-          final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+          final targetVer = targetVersionForRun(latest) ?? '#${latest.runNumber}';
           final transition = _formatVersionTransition(prevVer, targetVer);
           final est = estimateBuildProgress(fullName, latest);
           nativeBridge.showAlertNotification(
@@ -745,6 +748,77 @@ class BuildMonitorManager extends ChangeNotifier {
     return m != null ? 'v${m.group(1)}' : null;
   }
 
+  static String? _parseVersionFromRepoFile(String path, String text) {
+    if (path == 'pubspec.yaml') {
+      final m = RegExp(r'^version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)', multiLine: true)
+          .firstMatch(text);
+      return m != null ? 'v${m.group(1)}' : null;
+    }
+    if (path.endsWith('build.gradle.kts') || path.endsWith('build.gradle')) {
+      final m = RegExp(r'versionName\s*=?\s*[\x22\x27]([0-9]+\.[0-9]+(?:\.[0-9]+)?)[\x22\x27]')
+          .firstMatch(text);
+      return m != null ? 'v${m.group(1)}' : null;
+    }
+    final m = RegExp(r'"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"').firstMatch(text);
+    return m != null ? 'v${m.group(1)}' : null;
+  }
+
+  String? targetVersionForRun(WorkflowRunInfo run) {
+    final fromCommit = _extractVersionHint(run.commitMessage);
+    if (fromCommit != null) return fromCommit;
+    return _resolvedVersionByRunId[run.id];
+  }
+
+  Future<String?> _resolveRunVersionFromRepo(
+    String fullName,
+    String owner,
+    String repo,
+    WorkflowRunInfo run,
+  ) async {
+    final fromCommit = _extractVersionHint(run.commitMessage);
+    if (fromCommit != null) return fromCommit;
+    if (_resolvedVersionByRunId.containsKey(run.id)) {
+      return _resolvedVersionByRunId[run.id];
+    }
+    if (_resolvingVersionRunIds.contains(run.id)) return null;
+    _resolvingVersionRunIds.add(run.id);
+    try {
+      final ref = run.headSha.trim().isNotEmpty ? run.headSha.trim() : run.headBranch;
+      final preferred = _versionFileByRepo[fullName];
+      final candidates = <String>[
+        if (preferred != null) preferred,
+        'pubspec.yaml',
+        'app/build.gradle.kts',
+        'app/build.gradle',
+        'manifest.json',
+        'package.json',
+      ];
+      final seen = <String>{};
+      String? resolved;
+      for (final path in candidates) {
+        if (!seen.add(path)) continue;
+        try {
+          final content = await api.getFileTextContent(owner, repo, ref, path);
+          final parsed = _parseVersionFromRepoFile(path, content);
+          if (parsed != null) {
+            resolved = parsed;
+            _versionFileByRepo[fullName] = path;
+            break;
+          }
+        } catch (_) {
+          // Try next version file candidate
+        }
+      }
+      _resolvedVersionByRunId[run.id] = resolved;
+      if (_resolvedVersionByRunId.length > 80) {
+        _resolvedVersionByRunId.remove(_resolvedVersionByRunId.keys.first);
+      }
+      return resolved;
+    } finally {
+      _resolvingVersionRunIds.remove(run.id);
+    }
+  }
+
   static String _formatVersionTransition(String? currentVer, String targetVer) {
     final cur = (currentVer ?? '').trim();
     final tgt = targetVer.trim();
@@ -786,6 +860,10 @@ class BuildMonitorManager extends ChangeNotifier {
 
       // If GitHub Actions already published the Release APK and is only running post-job cache saving,
       // mark the run completed immediately so the user doesn't wait on cache-save %.
+      if (latest.isRunning && targetVersionForRun(latest) == null) {
+        await _resolveRunVersionFromRepo(fullName, owner, repo, latest);
+      }
+
       bool earlyCompletedFromRelease = false;
       if (latest.isRunning) {
         final startedAt = latest.createdAt ?? latest.updatedAt;
@@ -793,7 +871,7 @@ class BuildMonitorManager extends ChangeNotifier {
         if (estEarly.percent >= 55) {
           final liveRel = await api.getLatestRelease(owner, repo);
           if (liveRel != null) {
-            final targetHint = _extractVersionHint(latest.commitMessage) ?? '';
+            final targetHint = targetVersionForRun(latest) ?? '';
             final normTag = liveRel.tagName.trim().toLowerCase().replaceFirst(RegExp(r'^v'), '');
             final normTarget = targetHint.trim().toLowerCase().replaceFirst(RegExp(r'^v'), '');
             final versionMatches = normTarget.isNotEmpty &&
@@ -828,7 +906,7 @@ class BuildMonitorManager extends ChangeNotifier {
 
         if (!silentFirstLoad) {
           if (latest.isRunning) {
-            final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+            final targetVer = targetVersionForRun(latest) ?? '#${latest.runNumber}';
             final transition = _formatVersionTransition(prevVer, targetVer);
             final est = estimateBuildProgress(fullName, latest);
             await nativeBridge.showAlertNotification(
@@ -849,7 +927,7 @@ class BuildMonitorManager extends ChangeNotifier {
             _latestReleaseByRepo[fullName] = rel;
             final newVer = (rel != null && rel.tagName.isNotEmpty)
                 ? rel.tagName
-                : (_extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}');
+                : (targetVersionForRun(latest) ?? '#${latest.runNumber}');
             final transition = _formatVersionTransition(prevVer, newVer);
             await nativeBridge.showAlertNotification(
               id: _repoNotifId(fullName),
@@ -876,7 +954,7 @@ class BuildMonitorManager extends ChangeNotifier {
             }
           } else if (latest.isCancelled) {
             _lastPushedFilesByRepo.remove(fullName);
-            final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+            final targetVer = targetVersionForRun(latest) ?? '#${latest.runNumber}';
             final transition = _formatVersionTransition(prevVer, targetVer);
             await nativeBridge.showAlertNotification(
               id: _repoNotifId(fullName),
@@ -890,7 +968,7 @@ class BuildMonitorManager extends ChangeNotifier {
           } else if (latest.isFailure) {
             _lastPushedFilesByRepo.remove(fullName);
             final report = await fetchFailedRunReport(latest);
-            final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+            final targetVer = targetVersionForRun(latest) ?? '#${latest.runNumber}';
             final transition = _formatVersionTransition(prevVer, targetVer);
             final failedStep = report.failedJobs.isNotEmpty &&
                     report.failedJobs.first.failedSteps.isNotEmpty
@@ -1049,7 +1127,7 @@ class BuildMonitorManager extends ChangeNotifier {
       final latest = runs.first;
       if (!latest.isRunning) continue;
       final prevVer = _latestReleaseByRepo[fullName]?.tagName;
-      final targetVer = _extractVersionHint(latest.commitMessage) ?? '#${latest.runNumber}';
+      final targetVer = targetVersionForRun(latest) ?? '#${latest.runNumber}';
       final transition = _formatVersionTransition(prevVer, targetVer);
       final est = estimateBuildProgress(fullName, latest);
       final startMs = (latest.createdAt ?? latest.updatedAt ?? DateTime.now()).millisecondsSinceEpoch;
