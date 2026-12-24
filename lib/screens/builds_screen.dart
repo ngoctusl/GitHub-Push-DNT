@@ -1146,6 +1146,15 @@ class _BuildsScreenState extends State<BuildsScreen> {
         : accent.withValues(alpha: isDark ? 0.55 : 0.45);
 
     final versionText = (rel != null && rel.tagName.isNotEmpty) ? rel.tagName : '';
+    String activeVersionText = '';
+    if (isRunRunning) {
+      final vm = RegExp(r'v?(\d+\.\d+(?:\.\d+)?)').firstMatch(run.commitMessage);
+      activeVersionText = vm != null ? 'v${vm.group(1)}' : '#${run.runNumber}';
+    } else if (preBuild != null && (preBuild.targetVersion ?? '').trim().isNotEmpty) {
+      final tv = preBuild.targetVersion!.trim();
+      activeVersionText = tv.startsWith('v') || tv.startsWith('V') ? tv : 'v$tv';
+    }
+    final displayVersionText = isActive ? activeVersionText : versionText;
     final timeText = run != null ? _formatTime(run.updatedAt ?? run.createdAt) : '';
 
     Widget? quickAction;
@@ -1295,18 +1304,20 @@ class _BuildsScreenState extends State<BuildsScreen> {
                               ),
                             ),
                           ),
-                          if (!isActive && versionText.isNotEmpty)
+                          if (displayVersionText.isNotEmpty)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .surfaceContainerHighest
-                                    .withValues(alpha: isDark ? 0.7 : 0.65),
+                                color: isActive
+                                    ? accent.withValues(alpha: isDark ? 0.16 : 0.10)
+                                    : Theme.of(context)
+                                        .colorScheme
+                                        .surfaceContainerHighest
+                                        .withValues(alpha: isDark ? 0.7 : 0.65),
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
-                                versionText,
+                                displayVersionText,
                                 style: TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w600,
