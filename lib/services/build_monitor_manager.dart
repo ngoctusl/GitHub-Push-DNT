@@ -158,6 +158,15 @@ class BuildMonitorManager extends ChangeNotifier {
 
   List<WorkflowRunInfo> runsForRepo(String repoFullName) =>
       List.unmodifiable(_runsByRepo[repoFullName] ?? const <WorkflowRunInfo>[]);
+
+  bool hasFetchedRuns(String repoFullName) => _runsByRepo.containsKey(repoFullName);
+
+  void markRepoEmptyIfUnloaded(String repoFullName) {
+    if (!_runsByRepo.containsKey(repoFullName)) {
+      _runsByRepo[repoFullName] = const <WorkflowRunInfo>[];
+      notifyListeners();
+    }
+  }
   ReleaseInfo? latestReleaseFor(String repoFullName) => _latestReleaseByRepo[repoFullName];
 
   /// Returns user-defined custom display name for a repo, or its GitHub repo name if unset.
@@ -765,7 +774,11 @@ class BuildMonitorManager extends ChangeNotifier {
 
       // Fetch up to 6 recent runs per project so expanding a project card shows recent builds/errors
       final runs = await api.listWorkflowRuns(owner, repo, perPage: 6);
-      if (runs.isEmpty) return;
+      if (runs.isEmpty) {
+        _runsByRepo[fullName] = const <WorkflowRunInfo>[];
+        notifyListeners();
+        return;
+      }
 
       final sorted = List<WorkflowRunInfo>.from(runs)
         ..sort((a, b) => b.runNumber.compareTo(a.runNumber));

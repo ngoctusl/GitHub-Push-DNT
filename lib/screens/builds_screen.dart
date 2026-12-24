@@ -776,9 +776,13 @@ class _BuildsScreenState extends State<BuildsScreen> {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final watched = widget.monitor.watchedRepos;
 
-        // Build 1 entry per watched repo (including newly created repos with 0 runs yet)
+        // Build 1 entry per watched repo once fetched (or if actively pre-building),
+        // preventing false "Chưa có build" flashes on cold start before GitHub responds.
         final repoEntries = <_ProjectOverview>[];
         for (final repoFullName in watched) {
+          final fetched = widget.monitor.hasFetchedRuns(repoFullName);
+          final hasPreBuild = widget.monitor.preBuildFor(repoFullName) != null;
+          if (!fetched && !hasPreBuild) continue;
           final repoRuns = widget.monitor.runsForRepo(repoFullName);
           repoEntries.add(
             _ProjectOverview(
@@ -789,6 +793,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
             ),
           );
         }
+        final isInitialLoading = repoEntries.isEmpty && watched.isNotEmpty;
 
         bool isEntryActive(_ProjectOverview e) =>
             (e.latestRun?.isRunning ?? false) || widget.monitor.preBuildFor(e.repoFullName) != null;
@@ -983,32 +988,57 @@ class _BuildsScreenState extends State<BuildsScreen> {
                   ),
                   child: Column(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
-                          shape: BoxShape.circle,
+                      if (isInitialLoading) ...[
+                        SizedBox(
+                          width: 30,
+                          height: 30,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.8,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
                         ),
-                        child: Icon(
-                          Icons.rocket_launch_rounded,
-                          size: 32,
-                          color: Theme.of(context).colorScheme.primary,
+                        const SizedBox(height: 14),
+                        Text(
+                          'Đang đồng bộ ${watched.length} dự án...',
+                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                         ),
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Chưa có dự án nào phù hợp bộ lọc',
-                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        'Mỗi dự án hiển thị trạng thái mới nhất; chạm vào thẻ để xem lịch sử build.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        const SizedBox(height: 5),
+                        Text(
+                          'Đang tải trạng thái build mới nhất từ GitHub.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
+                      ] else ...[
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            Icons.rocket_launch_rounded,
+                            size: 32,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Chưa có dự án nào phù hợp bộ lọc',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          'Mỗi dự án hiển thị trạng thái mới nhất; chạm vào thẻ để xem lịch sử build.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
