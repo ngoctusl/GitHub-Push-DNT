@@ -138,6 +138,20 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
+  Future<void> showUpdateProgressNotification({
+    required String title,
+    required String body,
+    required int progress,
+  }) async {
+    try {
+      await _channel.invokeMethod('showUpdateProgressNotification', {
+        'title': title,
+        'body': body,
+        'progress': progress,
+      });
+    } catch (_) {}
+  }
+
   Future<void> showUpdateReadyNotification({
     required String title,
     required String body,
@@ -150,6 +164,31 @@ class NativeBridgeService {
         'apkPath': apkPath,
       });
     } catch (_) {}
+  }
+
+  Future<String?> getAppFilesDir() async {
+    try {
+      return await _channel.invokeMethod<String>('getAppFilesDir');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> verifyApkIntegrity({
+    required String filePath,
+    int expectedSize = 0,
+    String? expectedSha256,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('verifyApkIntegrity', {
+        'path': filePath,
+        'expectedSize': expectedSize,
+        'expectedSha256': expectedSha256 ?? '',
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<String> getNetworkType() async {

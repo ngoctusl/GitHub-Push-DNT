@@ -232,18 +232,29 @@ class ReleaseAssetInfo {
   final String name;
   final String downloadUrl;
   final int size;
+  final String? digestSha256;
 
   const ReleaseAssetInfo({
     required this.name,
     required this.downloadUrl,
     required this.size,
+    this.digestSha256,
   });
+
+  static String? parseSha256Digest(dynamic raw) {
+    if (raw == null) return null;
+    final s = raw.toString().trim();
+    if (s.isEmpty) return null;
+    final m = RegExp(r'(?:sha256:)?([0-9a-fA-F]{64})').firstMatch(s);
+    return m?.group(1)?.toLowerCase();
+  }
 
   factory ReleaseAssetInfo.fromJson(Map<String, dynamic> json) {
     return ReleaseAssetInfo(
       name: (json['name'] ?? '').toString(),
       downloadUrl: (json['browser_download_url'] ?? '').toString(),
       size: (json['size'] as num?)?.toInt() ?? 0,
+      digestSha256: parseSha256Digest(json['digest']),
     );
   }
 }
@@ -268,12 +279,13 @@ class ReleaseInfo {
   });
 
   ReleaseAssetInfo? get apkAsset {
-    for (final a in assets) {
-      if (a.name.toLowerCase().endsWith('.apk')) {
-        return a;
-      }
+    final apks = assets.where((a) => a.name.toLowerCase().endsWith('.apk')).toList();
+    if (apks.isEmpty) return null;
+    for (final a in apks) {
+      final n = a.name.toLowerCase();
+      if (n.contains('arm64') || n.contains('universal')) return a;
     }
-    return null;
+    return apks.first;
   }
 
   ReleaseAssetInfo? get primaryDownloadAsset {

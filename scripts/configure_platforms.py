@@ -384,6 +384,7 @@ class BuildMonitorService : Service() {
         const val NOTIF_ID_GROUP_SUMMARY = 9000
         const val NOTIF_ID_SERVICE = 9001
         const val NOTIF_ID_HEADSUP = 9002
+        const val NOTIF_ID_UPDATE_PROGRESS = 88887
         const val NOTIF_ID_UPDATE_READY = 88888
         const val EXTRA_BUILD_STATUS = "dnt_build_status"
         const val ACTION_SYNC_ACTIVE_BUILDS = "com.dnt.github_push_dnt.SYNC_ACTIVE_BUILDS"
@@ -428,6 +429,428 @@ class BuildMonitorService : Service() {
             val m = remainingSec / 60L
             val r = remainingSec % 60L
             return if (m > 0L) "~${m}p${r.toString().padStart(2, '0')}s" else "~${r}s"
+        }
+
+        @Suppress("DEPRECATION")
+        fun verifyApkIntegrityStatic(
+            context: Context,
+            filePath: String,
+            expectedSize: Long,
+            expectedSha256: String
+        ): Boolean {
+            return try {
+                val file = java.io.File(filePath)
+                if (!file.exists() || !file.isFile) return false
+                val len = file.length()
+                if (len < 5L * 1024L * 1024L) return false
+                if (expectedSize > 0L && len != expectedSize) return false
+
+                // 1. Check ZIP/APK magic bytes PK\x03\x04
+                java.io.FileInputStream(file).use { fis ->
+                    val magic = ByteArray(4)
+                    if (fis.read(magic) < 4) return false
+                    if (magic[0].toInt() != 0x50 || magic[1].toInt() != 0x4B ||
+                        magic[2].toInt() != 0x03 || magic[3].toInt() != 0x04) {
+                        return false
+                    }
+                }
+
+                // 2. Verify SHA-256 if 64-char hex digest is provided
+                val cleanSha = expectedSha256.trim().removePrefix("sha256:").lowercase()
+                if (cleanSha.length == 64) {
+                    val md = java.security.MessageDigest.getInstance("SHA-256")
+                    val buf = ByteArray(65536)
+                    java.io.FileInputStream(file).use { fis ->
+                        while (true) {
+                            val n = fis.read(buf)
+                            if (n <= 0) break
+                            md.update(buf, 0, n)
+                        }
+                    }
+                    val actualHex = md.digest().joinToString("") { "%02x".format(it) }
+                    if (actualHex != cleanSha) return false
+                }
+
+                // 3. Verify valid ZipFile containing AndroidManifest.xml
+                var hasManifest = false
+                java.util.zip.ZipFile(file).use { zf ->
+                    hasManifest = zf.getEntry("AndroidManifest.xml") != null
+                }
+                if (!hasManifest) return false
+
+                // 4. Verify Android PackageManager can parse the archive
+                val pkgInfo = context.packageManager.getPackageArchiveInfo(filePath, 0)
+                pkgInfo != null
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun postUpdateProgressNotification(
+            context: Context,
+            title: String,
+            body: String,
+            progress: Int
+        ) {
+            ensureChannels(context)
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (progress < 0) {
+                manager.cancel(NOTIF_ID_UPDATE_PROGRESS)
+                return
+            }
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_tab", "settings")
+            }
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getActivity(context, NOTIF_ID_UPDATE_PROGRESS, openIntent, pendingFlags)
+            val pct = progress.coerceIn(0, 100)
+            val notif = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+                .setSmallIcon(statusSmallIcon("building"))
+                .setColor(statusColor("building"))
+                .setContentTitle(title)
+                .setContentText(body)
+                .setProgress(100, pct, pct == 0)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(pendingIntent)
+                .build()
+            manager.notify(NOTIF_ID_UPDATE_PROGRESS, notif)
+        }
+
+        fun postUpdateReadyNotificationStatic(
+            context: Context,
+            title: String,
+            body: String,
+            apkPath: String
+        ) {
+            ensureChannels(context)
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(NOTIF_ID_UPDATE_PROGRESS)
+            val installTapIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                putExtra("install_apk_path", apkPath)
+                putExtra("open_tab", "settings")
+            }
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getActivity(context, NOTIF_ID_UPDATE_READY, installTapIntent, pendingFlags)
+            val appIconBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.ic_notif_app_icon)
+            val customViews = buildCustomRemoteViews(context, title, body, "success", -1)
+            val notif = NotificationCompat.Builder(context, CHANNEL_ALERT)
+                .setSmallIcon(statusSmallIcon("success"))
+                .setLargeIcon(appIconBitmap)
+                .setColor(statusColor("success"))
+                .setContentTitle(title)
+                .setContentText(body)
+                .setCustomContentView(customViews)
+                .setCustomBigContentView(customViews)
+                .setCustomHeadsUpContentView(customViews)
+                .setGroup(GROUP_KEY_UPDATE)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .addAction(0, "Cài đặt ngay", pendingIntent)
+                .build()
+            manager.cancel(NOTIF_ID_UPDATE_READY)
+            manager.notify(NOTIF_ID_UPDATE_READY, notif)
+        }
+
+        private fun isSemVerNewer(remoteTag: String, localVer: String): Boolean {
+            fun parse(v: String): List<Int> {
+                val clean = v.trim().removePrefix("v").removePrefix("V").split("+").first().split("-").first()
+                return clean.split(".").map { it.toIntOrNull() ?: 0 }
+            }
+            val r = parse(remoteTag)
+            val l = parse(localVer)
+            val maxLen = maxOf(r.size, l.size)
+            for (i in 0 until maxLen) {
+                val rv = if (i < r.size) r[i] else 0
+                val lv = if (i < l.size) l[i] else 0
+                if (rv != lv) return rv > lv
+            }
+            return false
+        }
+
+        @Volatile
+        private var bgUpdateInProgress = false
+
+        fun checkAndDownloadSelfUpdateBackground(context: Context, token: String) {
+            if (bgUpdateInProgress) return
+            val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val autoEnabled = prefs.getBoolean("flutter.dnt_auto_download_update", true)
+            if (!autoEnabled) return
+            val updateRepo = (prefs.getString("flutter.dnt_update_repo", "ngoctusl/GitHub-Push-DNT") ?: "ngoctusl/GitHub-Push-DNT").trim()
+            if (!updateRepo.contains("/")) return
+
+            bgUpdateInProgress = true
+            try {
+                val currentVer = try {
+                    context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
+                } catch (_: Exception) { "1.0.0" }
+
+                val savedEtag = prefs.getString("flutter.dnt_update_etag", null)
+                val savedJson = prefs.getString("flutter.dnt_update_cache_json", null)
+                var relJson: JSONObject? = null
+
+                val apiConn = (URL("https://api.github.com/repos/$updateRepo/releases/latest").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "GitHub-Push-DNT/$currentVer")
+                    if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
+                    if (!savedEtag.isNullOrEmpty()) setRequestProperty("If-None-Match", savedEtag)
+                }
+                val code = try { apiConn.responseCode } catch (_: Exception) { -1 }
+                if (code == 304 && !savedJson.isNullOrEmpty()) {
+                    relJson = try { JSONObject(savedJson) } catch (_: Exception) { null }
+                } else if (code == 200) {
+                    val bodyStr = apiConn.inputStream.bufferedReader().use { it.readText() }
+                    val newEtag = apiConn.getHeaderField("ETag")
+                    prefs.edit().apply {
+                        if (!newEtag.isNullOrEmpty()) putString("flutter.dnt_update_etag", newEtag)
+                        putString("flutter.dnt_update_cache_json", bodyStr)
+                    }.apply()
+                    relJson = try { JSONObject(bodyStr) } catch (_: Exception) { null }
+                }
+                try { apiConn.disconnect() } catch (_: Exception) {}
+
+                var tag = ""
+                var apkName = ""
+                var apkUrl = ""
+                var expectedSize = 0L
+                var expectedSha = ""
+
+                if (relJson != null) {
+                    tag = relJson.optString("tag_name", "").trim()
+                    val assets = relJson.optJSONArray("assets")
+                    if (assets != null) {
+                        var fallbackAsset: JSONObject? = null
+                        var preferredAsset: JSONObject? = null
+                        for (i in 0 until assets.length()) {
+                            val a = assets.optJSONObject(i) ?: continue
+                            val n = a.optString("name", "")
+                            if (!n.lowercase().endsWith(".apk")) continue
+                            if (fallbackAsset == null) fallbackAsset = a
+                            val nl = n.lowercase()
+                            if (nl.contains("arm64") || nl.contains("universal")) {
+                                preferredAsset = a
+                                break
+                            }
+                        }
+                        val chosen = preferredAsset ?: fallbackAsset
+                        if (chosen != null) {
+                            apkName = chosen.optString("name", "")
+                            apkUrl = chosen.optString("browser_download_url", "")
+                            expectedSize = chosen.optLong("size", 0L)
+                            val rawDigest = chosen.optString("digest", "").trim()
+                            val m = Regex("(?:sha256:)?([0-9a-fA-F]{64})").find(rawDigest)
+                            expectedSha = m?.groupValues?.getOrNull(1)?.lowercase() ?: ""
+                        }
+                    }
+                } else if (code == 403 || code == 429) {
+                    // Rate-limit fallback via github.com redirect
+                    val webConn = (URL("https://github.com/$updateRepo/releases/latest").openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 15000
+                        readTimeout = 15000
+                        setRequestProperty("User-Agent", "GitHub-Push-DNT/$currentVer")
+                    }
+                    val loc = webConn.getHeaderField("Location") ?: ""
+                    try { webConn.disconnect() } catch (_: Exception) {}
+                    val tm = Regex("/releases/tag/([^/?#]+)").find(loc)
+                    if (tm != null) {
+                        tag = java.net.URLDecoder.decode(tm.groupValues[1], "UTF-8").trim()
+                        val repoShort = updateRepo.substringAfter("/")
+                        for (cand in listOf("$repoShort-$tag.apk", "GitHub-Push-DNT-$tag.apk", "app-release.apk")) {
+                            val candUrl = "https://github.com/$updateRepo/releases/download/$tag/$cand"
+                            val hConn = (URL(candUrl).openConnection() as HttpURLConnection).apply {
+                                requestMethod = "HEAD"
+                                instanceFollowRedirects = true
+                                connectTimeout = 12000
+                                readTimeout = 12000
+                                setRequestProperty("User-Agent", "GitHub-Push-DNT/$currentVer")
+                            }
+                            val hc = try { hConn.responseCode } catch (_: Exception) { -1 }
+                            val hLen = hConn.contentLengthLong
+                            try { hConn.disconnect() } catch (_: Exception) {}
+                            if (hc in 200..299) {
+                                apkName = cand
+                                apkUrl = candUrl
+                                expectedSize = if (hLen > 0L) hLen else 0L
+                                break
+                            }
+                        }
+                    }
+                }
+
+                if (tag.isEmpty() || apkUrl.isEmpty() || !isSemVerNewer(tag, currentVer)) return
+
+                val updateDir = java.io.File(context.filesDir, "app_updates")
+                if (!updateDir.exists()) updateDir.mkdirs()
+                val cleanTag = tag.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val cleanAsset = apkName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val safeName = if (cleanAsset.lowercase().contains(cleanTag.lowercase())) cleanAsset else "${cleanTag}_$cleanAsset"
+                val finalFile = java.io.File(updateDir, safeName)
+                val partFile = java.io.File(updateDir, "$safeName.part")
+
+                // Avoid colliding with active foreground download writing .part
+                if (partFile.exists() && (System.currentTimeMillis() - partFile.lastModified()) < 60_000L) {
+                    return
+                }
+                if (finalFile.exists()) {
+                    if (verifyApkIntegrityStatic(context, finalFile.absolutePath, expectedSize, expectedSha)) {
+                        return
+                    }
+                    try { finalFile.delete() } catch (_: Exception) {}
+                }
+
+                val backoffs = longArrayOf(1500L, 2500L, 3000L)
+                for (attempt in 0 until 3) {
+                    var dlConn: HttpURLConnection? = null
+                    try {
+                        var existingLen = if (partFile.exists()) partFile.length() else 0L
+                        if (expectedSize > 0L && existingLen >= expectedSize) {
+                            partFile.delete()
+                            existingLen = 0L
+                        }
+                        if (existingLen > 0L) {
+                            var magicOk = false
+                            java.io.FileInputStream(partFile).use { fis ->
+                                val m = ByteArray(4)
+                                if (fis.read(m) == 4 &&
+                                    m[0].toInt() == 0x50 && m[1].toInt() == 0x4B &&
+                                    m[2].toInt() == 0x03 && m[3].toInt() == 0x04) {
+                                    magicOk = true
+                                }
+                            }
+                            if (!magicOk) {
+                                partFile.delete()
+                                existingLen = 0L
+                            }
+                        }
+
+                        dlConn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            instanceFollowRedirects = true
+                            connectTimeout = 20000
+                            readTimeout = 30000
+                            setRequestProperty("User-Agent", "GitHub-Push-DNT/$currentVer")
+                            if (existingLen > 0L) setRequestProperty("Range", "bytes=$existingLen-")
+                        }
+                        val rc = dlConn.responseCode
+                        if (rc == 416) {
+                            partFile.delete()
+                            throw Exception("HTTP 416")
+                        }
+                        if (rc != 200 && rc != 206) {
+                            partFile.delete()
+                            throw Exception("HTTP $rc")
+                        }
+                        val ct = (dlConn.contentType ?: "").lowercase()
+                        if (ct.startsWith("text/") || ct.contains("application/json")) {
+                            partFile.delete()
+                            throw Exception("Invalid Content-Type: $ct")
+                        }
+                        if (rc == 200 && existingLen > 0L) {
+                            partFile.delete()
+                            existingLen = 0L
+                        }
+                        val cLen = dlConn.contentLengthLong
+                        if (expectedSize > 0L && cLen > 0L && (existingLen + cLen) != expectedSize) {
+                            partFile.delete()
+                            throw Exception("Size mismatch")
+                        }
+
+                        val md = java.security.MessageDigest.getInstance("SHA-256")
+                        val buf = ByteArray(32768)
+                        if (existingLen > 0L) {
+                            java.io.FileInputStream(partFile).use { fis ->
+                                while (true) {
+                                    val n = fis.read(buf)
+                                    if (n <= 0) break
+                                    md.update(buf, 0, n)
+                                }
+                            }
+                        }
+
+                        var received = existingLen
+                        var checkedMagic = existingLen > 0L
+                        java.io.FileOutputStream(partFile, existingLen > 0L).use { fos ->
+                            dlConn.inputStream.use { ins ->
+                                while (true) {
+                                    val n = ins.read(buf)
+                                    if (n <= 0) break
+                                    if (!checkedMagic) {
+                                        if (n < 4 || buf[0].toInt() != 0x50 || buf[1].toInt() != 0x4B ||
+                                            buf[2].toInt() != 0x03 || buf[3].toInt() != 0x04) {
+                                            throw Exception("Bad APK magic")
+                                        }
+                                        checkedMagic = true
+                                    }
+                                    received += n
+                                    if (expectedSize > 0L && received > expectedSize) {
+                                        throw Exception("Overflow")
+                                    }
+                                    md.update(buf, 0, n)
+                                    fos.write(buf, 0, n)
+                                }
+                            }
+                        }
+
+                        val actualSha = md.digest().joinToString("") { "%02x".format(it) }
+                        if (expectedSha.length == 64 && actualSha != expectedSha) {
+                            throw Exception("SHA-256 mismatch")
+                        }
+                        if (!verifyApkIntegrityStatic(context, partFile.absolutePath, expectedSize, expectedSha)) {
+                            throw Exception("Integrity verify failed")
+                        }
+
+                        if (finalFile.exists()) finalFile.delete()
+                        if (!partFile.renameTo(finalFile)) {
+                            throw Exception("Atomic rename failed")
+                        }
+                        // Clean old APKs
+                        updateDir.listFiles()?.forEach { f ->
+                            if (f.name != safeName && (f.name.endsWith(".apk") || f.name.endsWith(".apk.part"))) {
+                                try { f.delete() } catch (_: Exception) {}
+                            }
+                        }
+                        postUpdateReadyNotificationStatic(
+                            context = context,
+                            title = "Đã tải xong bản cập nhật $tag",
+                            body = "Chạm để cài đặt ngay",
+                            apkPath = finalFile.absolutePath
+                        )
+                        return
+                    } catch (_: Exception) {
+                        try { partFile.delete() } catch (_: Exception) {}
+                        if (attempt < 2) {
+                            try { Thread.sleep(backoffs[attempt]) } catch (_: Exception) {}
+                        }
+                    } finally {
+                        try { dlConn?.disconnect() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                bgUpdateInProgress = false
+            }
         }
 
         fun postBuildAlertNotification(
@@ -1149,6 +1572,14 @@ class BuildMonitorService : Service() {
                         }
                     }
                     completedAlerts.add(Triple(notifId, Triple(displayName, "Hoàn thành • $finalTransition", "success"), false))
+                    if (repoFullName.equals("ngoctusl/GitHub-Push-DNT", ignoreCase = true)) {
+                        prunerExecutor.execute {
+                            try {
+                                Thread.sleep(5000L)
+                                checkAndDownloadSelfUpdateBackground(applicationContext, token)
+                            } catch (_: Exception) {}
+                        }
+                    }
                     val keepReleases = obj.optInt("keepReleases", 3)
                     val shouldPruneArtifacts = obj.optBoolean("pruneArtifacts", false)
                     if (keepReleases >= 1 || shouldPruneArtifacts) {
@@ -1566,12 +1997,38 @@ class MainActivity : FlutterActivity() {
                     showAlertNotification(id, title, body, status, openTab, progress, silentUpdate)
                     result.success(true)
                 }
+                "showUpdateProgressNotification" -> {
+                    val title = call.argument<String>("title") ?: "Đang tải bản cập nhật"
+                    val body = call.argument<String>("body") ?: ""
+                    val progress = call.argument<Int>("progress") ?: -1
+                    BuildMonitorService.postUpdateProgressNotification(this, title, body, progress)
+                    result.success(true)
+                }
                 "showUpdateReadyNotification" -> {
                     val title = call.argument<String>("title") ?: "Đã tải xong bản cập nhật mới"
-                    val body = call.argument<String>("body") ?: "Chạm vào thông báo để cài đặt ngay."
+                    val body = call.argument<String>("body") ?: "Chạm để cài đặt ngay"
                     val apkPath = call.argument<String>("apkPath") ?: ""
-                    showUpdateReadyNotification(title, body, apkPath)
+                    BuildMonitorService.postUpdateReadyNotificationStatic(this, title, body, apkPath)
                     result.success(true)
+                }
+                "getAppFilesDir" -> {
+                    result.success(filesDir.absolutePath)
+                }
+                "verifyApkIntegrity" -> {
+                    val filePath = call.argument<String>("path") ?: ""
+                    val expectedSize = (call.argument<Number>("expectedSize"))?.toLong() ?: 0L
+                    val expectedSha256 = call.argument<String>("expectedSha256") ?: ""
+                    Thread {
+                        val ok = BuildMonitorService.verifyApkIntegrityStatic(
+                            applicationContext,
+                            filePath,
+                            expectedSize,
+                            expectedSha256
+                        )
+                        runOnUiThread {
+                            try { result.success(ok) } catch (_: Exception) {}
+                        }
+                    }.start()
                 }
                 "getNetworkType" -> {
                     result.success(getCurrentNetworkType())

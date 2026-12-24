@@ -519,11 +519,54 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       body: Column(
         children: [
-          // Clean rounded app update banner
-          AnimatedBuilder(
-            animation: _updater,
-            builder: (context, _) {
-              if (!_updater.hasReadyUpdate) return const SizedBox.shrink();
+          // Clean rounded app update banner (shared ValueNotifier state for ready & background download)
+          ValueListenableBuilder<AppUpdateDownloadState>(
+            valueListenable: _updater.downloadState,
+            builder: (context, st, _) {
+              if (st.isDownloading) {
+                return Container(
+                  margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0284C7).withValues(alpha: isDark ? 0.16 : 0.10),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: const Color(0xFF38BDF8).withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF38BDF8)),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              st.statusMessage ?? 'Đang tải bản cập nhật ${st.release?.tagName ?? ''}...',
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(99),
+                        child: LinearProgressIndicator(
+                          value: st.progress > 0 ? st.progress : null,
+                          minHeight: 4.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              if (!st.isReadyToInstall) return const SizedBox.shrink();
               return Container(
                 margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -547,7 +590,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Đã tải bản ${_updater.availableRelease?.tagName ?? 'mới'} — sẵn sàng cài đặt!',
+                        'Đã tải bản ${st.release?.tagName ?? 'mới'} — sẵn sàng cài đặt!',
                         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                       ),
                     ),
