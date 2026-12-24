@@ -3255,7 +3255,7 @@ class GeminiPlatformView(
 
     private fun startZipKeepAlive() {
         stopZipKeepAlive()
-        zipKeepAliveDeadlineMs = System.currentTimeMillis() + 360_000L
+        zipKeepAliveDeadlineMs = System.currentTimeMillis() + 900_000L
         val r = object : Runnable {
             override fun run() {
                 if (activeInstance !== this@GeminiPlatformView || System.currentTimeMillis() > zipKeepAliveDeadlineMs) {
@@ -3817,7 +3817,7 @@ class GeminiPlatformView(
             "              return;",
             "            }",
             "          }",
-            "          if (dlTicks >= 140) {",
+            "          if (dlTicks >= 360) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
             "            window.__dntPollZipOnce = null;",
@@ -3884,7 +3884,7 @@ object GeminiBackgroundWorker {
     private const val PREFS_NAME = "dnt_gemini_bg_autofix_prefs"
     private const val MAX_ATTEMPTS = 3
     private const val ATTEMPTS_WINDOW_MS = 15 * 60_000L
-    private const val TIMEOUT_MS = 360_000L
+    private const val TIMEOUT_MS = 900_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -5058,7 +5058,7 @@ object GeminiBackgroundWorker {
             "              return;",
             "            }",
             "          }",
-            "          if (dlTicks >= 140) {",
+            "          if (dlTicks >= 360) {",
             "            clearInterval(window.__dntErrZipTimer);",
             "            window.__dntErrZipTimer = null;",
             "            window.__dntPollZipOnce = null;",
