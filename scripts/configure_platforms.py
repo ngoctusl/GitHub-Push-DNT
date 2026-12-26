@@ -3041,6 +3041,9 @@ class GeminiWebActivity : Activity() {
         // Download ZIPs directly into /sdcard/Download/ with per-hop WebView cookies (bypassing broken DownloadManager)
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             try {
+                webView.evaluateJavascript("window.__dntZipDownloadStarted = true;", null)
+            } catch (_: Exception) {}
+            try {
                 GeminiBackgroundWorker.handleBlobOrHttpDownload(
                     context = applicationContext,
                     webView = webView,
@@ -4419,8 +4422,18 @@ object GeminiBackgroundWorker {
 
                 if (totalBytes <= 0L) {
                     try { tmp.delete() } catch (_: Exception) {}
+                    notifyZipDownloadResult(context, finalName, 0L, false, "Tệp tải về rỗng (0 B)")
                     mainHandler.post {
                         Toast.makeText(context, "Tệp tải về rỗng (0 B)", Toast.LENGTH_LONG).show()
+                    }
+                    return@execute
+                }
+
+                if (finalName.lowercase().endsWith(".zip") && !hasZipMagicHeader(tmp)) {
+                    try { tmp.delete() } catch (_: Exception) {}
+                    notifyZipDownloadResult(context, finalName, totalBytes, false, "Tệp tải về không phải ZIP hợp lệ (có thể hết phiên đăng nhập Gemini)")
+                    mainHandler.post {
+                        Toast.makeText(context, "Lỗi tải ZIP: tệp không hợp lệ", Toast.LENGTH_LONG).show()
                     }
                     return@execute
                 }
@@ -4447,19 +4460,18 @@ object GeminiBackgroundWorker {
 
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
                 MainActivity.notifyGeminiZipSaved()
-                val sizeLabel = if (totalBytes >= 1024L * 1024L) {
-                    String.format("%.2f MB", totalBytes / (1024.0 * 1024.0))
-                } else {
-                    String.format("%.0f KB", totalBytes / 1024.0)
-                }
+                val sizeLabel = formatZipSize(totalBytes)
+                notifyZipDownloadResult(context, finalName, totalBytes, true, null)
                 mainHandler.post {
                     Toast.makeText(context, "Đã tải $finalName ($sizeLabel) vào Download/", Toast.LENGTH_LONG).show()
                 }
                 onSaved?.invoke()
             } catch (e: Exception) {
                 try { partFile?.delete() } catch (_: Exception) {}
+                val errMsg = e.message ?: "không xác định"
+                notifyZipDownloadResult(context, "ZIP", 0L, false, errMsg)
                 mainHandler.post {
-                    Toast.makeText(context, "Lỗi tải tệp: ${e.message ?: "không xác định"}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Lỗi tải tệp: $errMsg", Toast.LENGTH_LONG).show()
                 }
             } finally {
                 try { conn?.disconnect() } catch (_: Exception) {}
@@ -4513,6 +4525,65 @@ object GeminiBackgroundWorker {
         )
     }
 
+    private const val NOTIF_ID_ZIP_DOWNLOAD = 88886
+
+    private fun formatZipSize(bytes: Long): String {
+        return if (bytes >= 1024L * 1024L) {
+            String.format(java.util.Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        } else {
+            String.format(java.util.Locale.US, "%.0f KB", bytes / 1024.0)
+        }
+    }
+
+    private fun hasZipMagicHeader(file: File): Boolean {
+        return try {
+            if (!file.exists() || file.length() < 4L) return false
+            val head = ByteArray(4)
+            file.inputStream().use { inp ->
+                if (inp.read(head) < 4) return false
+            }
+            head[0] == 0x50.toByte() && head[1] == 0x4B.toByte() &&
+                (head[2] == 0x03.toByte() || head[2] == 0x05.toByte() || head[2] == 0x07.toByte())
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun notifyZipDownloadResult(
+        context: Context,
+        fileName: String,
+        totalBytes: Long,
+        success: Boolean,
+        errorMsg: String?
+    ) {
+        try {
+            if (success) {
+                val sizeLabel = formatZipSize(totalBytes)
+                BuildMonitorService.postBuildAlertNotification(
+                    context = context,
+                    id = NOTIF_ID_ZIP_DOWNLOAD,
+                    title = "Đã tải xong file ZIP",
+                    body = "$fileName ($sizeLabel) • Đã lưu vào Download/",
+                    status = "success",
+                    openTab = "projects",
+                    progress = -1,
+                    silentUpdate = false
+                )
+            } else {
+                BuildMonitorService.postBuildAlertNotification(
+                    context = context,
+                    id = NOTIF_ID_ZIP_DOWNLOAD,
+                    title = "Lỗi tải file ZIP từ Gemini",
+                    body = errorMsg ?: "Không thể tải $fileName",
+                    status = "failure",
+                    openTab = "gemini",
+                    progress = -1,
+                    silentUpdate = false
+                )
+            }
+        } catch (_: Exception) {}
+    }
+
     class DntZipBlobBridge(
         private val context: Context,
         private val onSaved: (() -> Unit)? = null,
@@ -4521,18 +4592,51 @@ object GeminiBackgroundWorker {
 
         @JavascriptInterface
         fun saveBase64File(fileName: String, base64Data: String) {
+            var tmp: File? = null
             try {
-                val safeName = sanitizeFileName(fileName).ifEmpty { "gemini_fix_${System.currentTimeMillis()}.zip" }
-                val finalName = if (safeName.lowercase().endsWith(".zip")) safeName else "$safeName.zip"
+                val clickedHint = consumeRecentClickedZipHint()
+                val safeName = sanitizeFileName(fileName)
+                var finalName = when {
+                    !clickedHint.isNullOrEmpty() -> clickedHint
+                    safeName.isNotEmpty() && !isGenericDownloadName(safeName) -> safeName
+                    else -> "gemini_fix_${System.currentTimeMillis()}.zip"
+                }
+                if (!finalName.lowercase().endsWith(".zip")) finalName = "$finalName.zip"
                 val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 if (!dlDir.exists()) dlDir.mkdirs()
-                val outFile = File(dlDir, finalName)
                 val bytes = Base64.decode(base64Data, Base64.DEFAULT)
-                outFile.writeBytes(bytes)
+                if (bytes.size < 4) {
+                    notifyZipDownloadResult(context, finalName, 0L, false, "Tệp ZIP rỗng")
+                    return
+                }
+                val part = File(dlDir, ".dnt_dl_${System.currentTimeMillis()}.part")
+                tmp = part
+                part.writeBytes(bytes)
+                if (!hasZipMagicHeader(part)) {
+                    try { part.delete() } catch (_: Exception) {}
+                    notifyZipDownloadResult(context, finalName, bytes.size.toLong(), false, "Tệp tải về không phải ZIP hợp lệ")
+                    return
+                }
+                if (isGenericDownloadName(finalName) || finalName.startsWith("gemini_fix_", ignoreCase = true)) {
+                    val inferred = inferZipFileNameFromContent(part)
+                    if (!inferred.isNullOrEmpty()) finalName = inferred
+                }
+                val outFile = File(dlDir, finalName)
+                if (outFile.exists()) {
+                    try { outFile.delete() } catch (_: Exception) {}
+                }
+                if (!part.renameTo(outFile)) {
+                    part.copyTo(outFile, overwrite = true)
+                    try { part.delete() } catch (_: Exception) {}
+                }
+                tmp = null
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
                 MainActivity.notifyGeminiZipSaved()
+                notifyZipDownloadResult(context, finalName, bytes.size.toLong(), true, null)
                 onSaved?.invoke()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                try { tmp?.delete() } catch (_: Exception) {}
+                notifyZipDownloadResult(context, fileName, 0L, false, e.message ?: "Lỗi lưu tệp ZIP")
             }
         }
 
@@ -4547,10 +4651,11 @@ object GeminiBackgroundWorker {
         fun onStepStatus(stepText: String) {
             try {
                 if (stepText.isBlank()) return
+                val isAutoZip = stepText.startsWith("Tự động tải")
                 BuildMonitorService.postBuildAlertNotification(
                     context = context,
-                    id = BuildMonitorService.NOTIF_ID_SERVICE,
-                    title = "Gemini đang tự sửa lỗi nền",
+                    id = if (isAutoZip) NOTIF_ID_ZIP_DOWNLOAD else BuildMonitorService.NOTIF_ID_SERVICE,
+                    title = if (isAutoZip) "Tự động tải ZIP từ Gemini" else "Gemini đang tự sửa lỗi nền",
                     body = stepText,
                     status = "building",
                     openTab = "gemini",
