@@ -1650,7 +1650,7 @@ class BuildMonitorService : Service() {
                 runObj = failObj,
                 onAllDone = {
                     val stillRemaining = parseActiveRuns(loadActiveRunsJson(applicationContext))
-                    if (stillRemaining.isEmpty() && !GeminiBackgroundWorker.isRunning) {
+                    if (stillRemaining.isEmpty() && !GeminiBackgroundWorker.isRunning && !GeminiBackgroundWorker.hasPendingErrorOutbox(applicationContext)) {
                         stopForegroundCleanly(removeNotif = true)
                     }
                 }
@@ -1661,7 +1661,7 @@ class BuildMonitorService : Service() {
         // Detach/rebind foreground service BEFORE posting completion heads-up alerts so HyperOS pops the banner!
         if (remaining.length() == 0) {
             stopNativePollerLoop()
-            if (!startedBackgroundAutoFix && !GeminiBackgroundWorker.isRunning) {
+            if (!startedBackgroundAutoFix && !GeminiBackgroundWorker.isRunning && !GeminiBackgroundWorker.hasPendingErrorOutbox(applicationContext)) {
                 stopForegroundCleanly(removeNotif = true)
             } else {
                 // Keep foreground service alive with a silent Gemini auto-fix card until ZIP download finishes
@@ -1740,12 +1740,23 @@ class BuildMonitorService : Service() {
         val runs = parseActiveRuns(loadActiveRunsJson(this))
         if (runs.isEmpty()) {
             stopNativePollerLoop()
-            if (intent?.action == ACTION_KEEP_ALIVE_GEMINI_BG || GeminiBackgroundWorker.isRunning) {
+            val hasOutbox = GeminiBackgroundWorker.hasPendingErrorOutbox(this)
+            if (intent?.action == ACTION_KEEP_ALIVE_GEMINI_BG || GeminiBackgroundWorker.isRunning || hasOutbox) {
+                val bgTitle = if (hasOutbox && !GeminiBackgroundWorker.isRunning) {
+                    "Chờ gửi lỗi sang Gemini"
+                } else {
+                    "Gemini đang tự sửa lỗi nền"
+                }
+                val bgBody = if (hasOutbox && !GeminiBackgroundWorker.isRunning) {
+                    "Đang kiểm tra mạng để tự động gửi tin nhắn lỗi..."
+                } else {
+                    "1/3 Đang mở khung chat Gemini..."
+                }
                 val bgNotif = postBuildAlertNotification(
                     context = this,
                     id = NOTIF_ID_SERVICE,
-                    title = "Gemini đang tự sửa lỗi nền",
-                    body = "1/3 Đang mở khung chat Gemini...",
+                    title = bgTitle,
+                    body = bgBody,
                     status = "building",
                     openTab = "gemini",
                     progress = -1,
@@ -1756,6 +1767,9 @@ class BuildMonitorService : Service() {
                     startForeground(NOTIF_ID_SERVICE, bgNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                 } else {
                     startForeground(NOTIF_ID_SERVICE, bgNotif)
+                }
+                if (hasOutbox && !GeminiBackgroundWorker.isRunning) {
+                    GeminiBackgroundWorker.processOutbox(applicationContext)
                 }
                 return START_STICKY
             }
@@ -1860,6 +1874,10 @@ class MainActivity : FlutterActivity() {
                         GeminiBackgroundWorker.savePendingFallback(pending.first, pending.second)
                     }
                 }, 700L)
+            } else if (GeminiBackgroundWorker.hasPendingErrorOutbox(applicationContext)) {
+                watcherHandler.postDelayed({
+                    GeminiBackgroundWorker.processOutbox(applicationContext)
+                }, 1200L)
             }
         } catch (_: Exception) {}
     }
@@ -3216,6 +3234,7 @@ import android.os.Looper
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -3582,6 +3601,22 @@ class GeminiPlatformView(
                     injectPromptSend(p, dl)
                 }
             }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true && !activePromptConfirmed && activePromptText.isNotEmpty()) {
+                    awaitingLoadToSend = false
+                    pendingPrompt = ""
+                    pendingAutoDownload = false
+                    sendWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                    sendWatchdogRunnable = null
+                    val u = activePromptUrl
+                    val p = activePromptText
+                    activePromptText = ""
+                    GeminiBackgroundWorker.clearPromptDedupForRetry(u, p)
+                    GeminiBackgroundWorker.scheduleOutboxRetry(context.applicationContext, "Mất mạng khi tải Gemini")
+                }
+            }
         }
 
         webView.addJavascriptInterface(
@@ -3590,6 +3625,31 @@ class GeminiPlatformView(
                 onSaved = {
                     mainHandler.post {
                         Toast.makeText(context, "Đã tải tệp ZIP từ Gemini vào Download/", Toast.LENGTH_LONG).show()
+                    }
+                },
+                onSent = {
+                    activePromptConfirmed = true
+                    sendWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                    sendWatchdogRunnable = null
+                    val u = activePromptUrl
+                    val p = activePromptText
+                    activePromptText = ""
+                    if (p.isNotEmpty()) {
+                        GeminiBackgroundWorker.markPendingErrorPromptSent(context.applicationContext, u, p)
+                    }
+                },
+                onFailed = { reason ->
+                    if (!activePromptConfirmed && activePromptText.isNotEmpty()) {
+                        sendWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                        sendWatchdogRunnable = null
+                        val u = activePromptUrl
+                        val p = activePromptText
+                        activePromptText = ""
+                        GeminiBackgroundWorker.clearPromptDedupForRetry(u, p)
+                        GeminiBackgroundWorker.scheduleOutboxRetry(
+                            context.applicationContext,
+                            reason.ifBlank { "Chưa gửi được tin nhắn" }
+                        )
                     }
                 }
             ),
@@ -3622,16 +3682,51 @@ class GeminiPlatformView(
 
     fun currentUrl(): String = webView.url ?: "https://gemini.google.com/app"
 
-    fun sendErrorPrompt(url: String, prompt: String, autoDownloadZip: Boolean) {
-        if (!GeminiBackgroundWorker.shouldAllowPromptSend(url, prompt)) return
+    @Volatile
+    private var activePromptUrl: String = ""
+    @Volatile
+    private var activePromptText: String = ""
+    @Volatile
+    private var activePromptConfirmed: Boolean = true
+    private var sendWatchdogRunnable: Runnable? = null
+
+    fun sendErrorPrompt(url: String, prompt: String, autoDownloadZip: Boolean, fromOutboxRetry: Boolean = false) {
+        val target = url.trim().ifEmpty { "https://gemini.google.com/app" }
+        if (prompt.isBlank()) return
+        GeminiBackgroundWorker.enqueuePendingErrorPrompt(context.applicationContext, target, prompt, autoDownloadZip)
+        if (!GeminiBackgroundWorker.isNetworkOnline(context.applicationContext)) {
+            GeminiBackgroundWorker.clearPromptDedupForRetry(target, prompt)
+            GeminiBackgroundWorker.scheduleOutboxRetry(context.applicationContext, "Đang mất mạng")
+            mainHandler.post {
+                Toast.makeText(context, "Đang mất mạng • Tự động gửi lỗi ngay khi có mạng", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        if (!fromOutboxRetry && !GeminiBackgroundWorker.shouldAllowPromptSend(target, prompt)) return
         mainHandler.post {
             try {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("GitHub Push Error", prompt))
             } catch (_: Exception) {}
 
+            activePromptUrl = target
+            activePromptText = prompt
+            activePromptConfirmed = false
+            sendWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+            val wd = Runnable {
+                if (!activePromptConfirmed && activePromptText == prompt) {
+                    awaitingLoadToSend = false
+                    pendingPrompt = ""
+                    pendingAutoDownload = false
+                    activePromptText = ""
+                    GeminiBackgroundWorker.clearPromptDedupForRetry(target, prompt)
+                    GeminiBackgroundWorker.scheduleOutboxRetry(context.applicationContext, "Mạng yếu / quá thời gian gửi")
+                }
+            }
+            sendWatchdogRunnable = wd
+            mainHandler.postDelayed(wd, 45_000L)
+
             val cur = (webView.url ?: "").trim()
-            val target = url.trim().ifEmpty { "https://gemini.google.com/app" }
             if (cur == target || (cur.isNotEmpty() && target.isNotEmpty() && cur.startsWith(target))) {
                 injectPromptSend(prompt, autoDownloadZip)
             } else {
@@ -4075,7 +4170,13 @@ GEMINI_BACKGROUND_WORKER_KT = r"""package com.dnt.github_push_dnt
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -4089,6 +4190,7 @@ import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -4194,6 +4296,269 @@ object GeminiBackgroundWorker {
         lastSentSignature = sig
         lastSentAtMs = now
         return true
+    }
+
+    @Synchronized
+    fun clearPromptDedupForRetry(chatUrl: String, prompt: String) {
+        val normUrl = normalizeChatUrl(chatUrl)
+        if (normUrl.isNotEmpty()) {
+            recentSentByChatUrl.remove(normUrl)
+            val runMatch = Regex("Run\\s*#(\\d+)", RegexOption.IGNORE_CASE).find(prompt)
+            if (runMatch != null) {
+                recentSentRunKeys.remove("$normUrl|run_${runMatch.groupValues[1]}")
+            }
+            val sig = "$normUrl|${prompt.trim().hashCode()}"
+            if (lastSentSignature == sig) {
+                lastSentSignature = ""
+                lastSentAtMs = 0L
+            }
+        }
+    }
+
+    private const val KEY_ERROR_OUTBOX = "dnt_pending_error_outbox_v1"
+    private const val OUTBOX_TTL_MS = 24 * 60 * 60_000L
+    private const val OUTBOX_MAX_ITEMS = 10
+    private const val SEND_CONFIRM_TIMEOUT_MS = 45_000L
+
+    private val outboxLock = Any()
+    private var outboxRetryRunnable: Runnable? = null
+    private var sendConfirmRunnable: Runnable? = null
+    @Volatile
+    private var outboxRetryAttempts: Int = 0
+    @Volatile
+    private var currentPromptSentConfirmed: Boolean = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private fun outboxItemKey(chatUrl: String, prompt: String): String {
+        return "${normalizeChatUrl(chatUrl)}|${prompt.trim().hashCode()}"
+    }
+
+    fun isNetworkOnline(context: Context): Boolean {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(net) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && (
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    )
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun loadOutboxItemsLocked(context: Context): MutableList<JSONObject> {
+        val list = mutableListOf<JSONObject>()
+        val now = System.currentTimeMillis()
+        try {
+            val raw = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_ERROR_OUTBOX, "[]") ?: "[]"
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val u = obj.optString("chatUrl", "").trim()
+                val p = obj.optString("prompt", "")
+                val createdAt = obj.optLong("createdAt", now)
+                if (u.isEmpty() || p.isBlank()) continue
+                if ((now - createdAt) > OUTBOX_TTL_MS) continue
+                list.add(obj)
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    private fun saveOutboxItemsLocked(context: Context, items: List<JSONObject>) {
+        try {
+            val arr = JSONArray()
+            for (item in items.takeLast(OUTBOX_MAX_ITEMS)) {
+                arr.put(item)
+            }
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_ERROR_OUTBOX, arr.toString())
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    fun hasPendingErrorOutbox(context: Context): Boolean {
+        synchronized(outboxLock) {
+            return loadOutboxItemsLocked(context).isNotEmpty()
+        }
+    }
+
+    fun enqueuePendingErrorPrompt(context: Context, chatUrl: String, prompt: String, autoDownloadZip: Boolean) {
+        val u = chatUrl.trim()
+        if (u.isEmpty() || prompt.isBlank()) return
+        val key = outboxItemKey(u, prompt)
+        synchronized(outboxLock) {
+            val items = loadOutboxItemsLocked(context)
+            val exists = items.any { it.optString("key", "") == key }
+            if (!exists) {
+                val obj = JSONObject()
+                obj.put("key", key)
+                obj.put("chatUrl", u)
+                obj.put("prompt", prompt)
+                obj.put("autoDownloadZip", autoDownloadZip)
+                obj.put("createdAt", System.currentTimeMillis())
+                items.add(obj)
+                saveOutboxItemsLocked(context, items)
+            }
+        }
+        ensureNetworkCallback(context.applicationContext)
+    }
+
+    fun markPendingErrorPromptSent(context: Context, chatUrl: String, prompt: String) {
+        val key = outboxItemKey(chatUrl, prompt)
+        val remainingEmpty: Boolean
+        synchronized(outboxLock) {
+            val items = loadOutboxItemsLocked(context)
+            val filtered = items.filterNot { it.optString("key", "") == key }
+            saveOutboxItemsLocked(context, filtered)
+            remainingEmpty = filtered.isEmpty()
+        }
+        if (remainingEmpty) {
+            outboxRetryAttempts = 0
+            outboxRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+            outboxRetryRunnable = null
+            unregisterNetworkCallback(context.applicationContext)
+        } else {
+            mainHandler.postDelayed({ processOutbox(context.applicationContext) }, 2500L)
+        }
+    }
+
+    private fun keepForegroundServiceAliveForOutbox(context: Context) {
+        try {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, BuildMonitorService::class.java).apply {
+                action = BuildMonitorService.ACTION_KEEP_ALIVE_GEMINI_BG
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appCtx.startForegroundService(intent)
+            } else {
+                appCtx.startService(intent)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun ensureNetworkCallback(context: Context) {
+        synchronized(outboxLock) {
+            if (networkCallback != null) return
+            try {
+                val appCtx = context.applicationContext
+                val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        mainHandler.postDelayed({
+                            processOutbox(appCtx)
+                        }, 1500L)
+                    }
+                }
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, cb)
+                networkCallback = cb
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun unregisterNetworkCallback(context: Context) {
+        synchronized(outboxLock) {
+            val cb = networkCallback ?: return
+            networkCallback = null
+            try {
+                val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun scheduleOutboxRetry(context: Context, reason: String) {
+        val appCtx = context.applicationContext
+        if (!hasPendingErrorOutbox(appCtx)) return
+        ensureNetworkCallback(appCtx)
+        keepForegroundServiceAliveForOutbox(appCtx)
+
+        val delayMs = when (outboxRetryAttempts) {
+            0 -> 10_000L
+            1 -> 15_000L
+            2 -> 20_000L
+            else -> 30_000L
+        }
+        outboxRetryAttempts++
+
+        val statusBody = if (!isNetworkOnline(appCtx)) {
+            "Đang mất mạng • Tự động gửi ngay khi có mạng (thử lại sau ${delayMs / 1000}s)"
+        } else {
+            "${reason.ifBlank { "Chưa gửi được lỗi" }} • Tự động thử lại sau ${delayMs / 1000}s (lần $outboxRetryAttempts)"
+        }
+        try {
+            BuildMonitorService.postBuildAlertNotification(
+                context = appCtx,
+                id = BuildMonitorService.NOTIF_ID_SERVICE,
+                title = "Chờ gửi lỗi sang Gemini",
+                body = statusBody,
+                status = "building",
+                openTab = "gemini",
+                progress = -1,
+                silentUpdate = true
+            )
+        } catch (_: Exception) {}
+
+        outboxRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            processOutbox(appCtx)
+        }
+        outboxRetryRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    fun processOutbox(context: Context) {
+        val appCtx = context.applicationContext
+        val nextItem: JSONObject? = synchronized(outboxLock) {
+            val items = loadOutboxItemsLocked(appCtx)
+            if (items.isEmpty()) null else items.first()
+        }
+        if (nextItem == null) {
+            unregisterNetworkCallback(appCtx)
+            return
+        }
+        if (isRunning) return
+        if (!isNetworkOnline(appCtx)) {
+            scheduleOutboxRetry(appCtx, "Đang mất mạng")
+            return
+        }
+
+        val chatUrl = nextItem.optString("chatUrl", "").trim()
+        val prompt = nextItem.optString("prompt", "")
+        val autoDl = nextItem.optBoolean("autoDownloadZip", true)
+        if (chatUrl.isEmpty() || prompt.isBlank()) return
+
+        clearPromptDedupForRetry(chatUrl, prompt)
+        mainHandler.post {
+            val fgView = if (MainActivity.isAppInForeground) GeminiPlatformView.activeInstance else null
+            if (fgView != null) {
+                fgView.sendErrorPrompt(chatUrl, prompt, autoDl, fromOutboxRetry = true)
+            } else {
+                sendPromptHeadless(
+                    context = appCtx,
+                    chatUrl = chatUrl,
+                    prompt = prompt,
+                    autoDownloadZip = autoDl,
+                    fromOutboxRetry = true
+                )
+            }
+        }
     }
 
     private val recentDownloadsLock = Any()
@@ -4587,7 +4952,8 @@ object GeminiBackgroundWorker {
     class DntZipBlobBridge(
         private val context: Context,
         private val onSaved: (() -> Unit)? = null,
-        private val onFailed: ((String) -> Unit)? = null
+        private val onFailed: ((String) -> Unit)? = null,
+        private val onSent: (() -> Unit)? = null
     ) {
 
         @JavascriptInterface
@@ -4667,6 +5033,7 @@ object GeminiBackgroundWorker {
 
         @JavascriptInterface
         fun onPromptSent() {
+            try { onSent?.invoke() } catch (_: Exception) {}
             try {
                 BuildMonitorService.postBuildAlertNotification(
                     context = context,
@@ -4801,22 +5168,31 @@ object GeminiBackgroundWorker {
         chatUrl: String,
         prompt: String,
         autoDownloadZip: Boolean,
-        onFinished: (() -> Unit)? = null
+        onFinished: (() -> Unit)? = null,
+        fromOutboxRetry: Boolean = false
     ) {
+        val appCtx = context.applicationContext
         val normTarget = normalizeChatUrl(chatUrl)
         if (chatUrl.isBlank() || prompt.isBlank()) {
             onFinished?.invoke()
             return
         }
+        enqueuePendingErrorPrompt(appCtx, chatUrl, prompt, autoDownloadZip)
+        if (!isNetworkOnline(appCtx)) {
+            clearPromptDedupForRetry(chatUrl, prompt)
+            scheduleOutboxRetry(appCtx, "Đang mất mạng")
+            return
+        }
         if (isRunning && activeChatUrl == normTarget) {
             return
         }
-        if (!shouldAllowPromptSend(chatUrl, prompt)) {
+        if (!fromOutboxRetry && !shouldAllowPromptSend(chatUrl, prompt)) {
             if (!isRunning) onFinished?.invoke()
             return
         }
         isRunning = true
         activeChatUrl = normTarget
+        currentPromptSentConfirmed = false
         mainHandler.post {
             cleanupWebView()
             var injected = false
@@ -4841,24 +5217,23 @@ object GeminiBackgroundWorker {
             activeWebView = wv
             wv.addJavascriptInterface(
                 DntZipBlobBridge(
-                    context = context.applicationContext,
+                    context = appCtx,
                     onSaved = {
                         mainHandler.postDelayed({ finishAndCleanup(onFinished) }, 1500L)
                     },
+                    onSent = {
+                        currentPromptSentConfirmed = true
+                        sendConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+                        sendConfirmRunnable = null
+                        outboxRetryAttempts = 0
+                        markPendingErrorPromptSent(appCtx, chatUrl, prompt)
+                    },
                     onFailed = { reason ->
-                        savePendingFallback(chatUrl, prompt)
-                        val detail = if (reason.isNotBlank()) " ($reason)" else ""
-                        BuildMonitorService.postBuildAlertNotification(
-                            context = context.applicationContext,
-                            id = 9899,
-                            title = "Chưa tự gửi được lỗi sang Gemini",
-                            body = "Chạm để mở tab Gemini và gửi ngay$detail",
-                            status = "error",
-                            openTab = "gemini",
-                            progress = -1,
-                            silentUpdate = false
-                        )
-                        mainHandler.post { finishAndCleanup(onFinished) }
+                        clearPromptDedupForRetry(chatUrl, prompt)
+                        mainHandler.post {
+                            finishAndCleanup(onFinished)
+                            scheduleOutboxRetry(appCtx, reason.ifBlank { "Chưa gửi được lỗi sang Gemini" })
+                        }
                     }
                 ),
                 "DntZipBlobBridge"
@@ -4911,6 +5286,17 @@ object GeminiBackgroundWorker {
                         injectPromptAndWatchZip(wv, prompt, autoDownloadZip)
                     }
                 }
+
+                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true && !currentPromptSentConfirmed) {
+                        clearPromptDedupForRetry(chatUrl, prompt)
+                        mainHandler.post {
+                            finishAndCleanup(onFinished)
+                            scheduleOutboxRetry(appCtx, "Mất mạng khi tải Gemini")
+                        }
+                    }
+                }
             }
 
             wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
@@ -4931,6 +5317,16 @@ object GeminiBackgroundWorker {
                     mainHandler.postDelayed({ finishAndCleanup(onFinished) }, 3000L)
                 }
             }
+
+            val scr = Runnable {
+                if (!currentPromptSentConfirmed && isRunning) {
+                    clearPromptDedupForRetry(chatUrl, prompt)
+                    finishAndCleanup(onFinished)
+                    scheduleOutboxRetry(appCtx, "Mạng chậm / quá thời gian gửi")
+                }
+            }
+            sendConfirmRunnable = scr
+            mainHandler.postDelayed(scr, SEND_CONFIRM_TIMEOUT_MS)
 
             val tr = Runnable {
                 finishAndCleanup(onFinished)
@@ -4971,6 +5367,8 @@ object GeminiBackgroundWorker {
     }
 
     private fun cleanupWebView() {
+        sendConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+        sendConfirmRunnable = null
         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         timeoutRunnable = null
         keepAliveRunnable?.let { mainHandler.removeCallbacks(it) }
