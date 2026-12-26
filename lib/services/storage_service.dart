@@ -33,6 +33,8 @@ class StorageService {
   static const String _keyRepoGeminiAutoDl = 'dnt_repo_gemini_auto_dl_json';
   static const String _keyRepoKeepReleases = 'dnt_repo_keep_releases_json';
   static const String _keyRepoPruneArtifacts = 'dnt_repo_prune_artifacts_json';
+  static const String _keyCancelOldBuildMaxPercent = 'dnt_cancel_old_build_max_percent';
+  static const String _keyGeminiContinuousZipWatch = 'dnt_gemini_continuous_zip_watch';
 
   Future<String?> getToken() async {
     final prefs = await _prefs();
@@ -358,5 +360,25 @@ class StorageService {
   Future<void> saveRepoPruneArtifactsMap(Map<String, bool> map) async {
     final prefs = await _prefs();
     await prefs.setString(_keyRepoPruneArtifacts, jsonEncode(map));
+  }
+
+  Future<int> getCancelOldBuildMaxPercent() async {
+    final prefs = await _prefs();
+    return (prefs.getInt(_keyCancelOldBuildMaxPercent) ?? 20).clamp(0, 95);
+  }
+
+  Future<void> setCancelOldBuildMaxPercent(int percent) async {
+    final prefs = await _prefs();
+    await prefs.setInt(_keyCancelOldBuildMaxPercent, percent.clamp(0, 95));
+  }
+
+  Future<bool> getGeminiContinuousZipWatch() async {
+    final prefs = await _prefs();
+    return prefs.getBool(_keyGeminiContinuousZipWatch) ?? false;
+  }
+
+  Future<void> setGeminiContinuousZipWatch(bool enabled) async {
+    final prefs = await _prefs();
+    await prefs.setBool(_keyGeminiContinuousZipWatch, enabled);
   }
 }

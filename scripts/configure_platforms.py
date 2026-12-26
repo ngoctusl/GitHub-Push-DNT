@@ -2098,6 +2098,12 @@ class MainActivity : FlutterActivity() {
                 "geminiGetCurrentUrl" -> {
                     result.success(GeminiPlatformView.activeInstance?.currentUrl() ?: "https://gemini.google.com/app")
                 }
+                "geminiSetContinuousZipWatch" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    GeminiPlatformView.continuousZipWatchEnabled = enabled
+                    GeminiPlatformView.activeInstance?.setContinuousZipWatch(enabled)
+                    result.success(true)
+                }
                 "geminiSendError" -> {
                     val url = call.argument<String>("url") ?: "https://gemini.google.com/app"
                     val prompt = call.argument<String>("prompt") ?: ""
@@ -3234,6 +3240,8 @@ class GeminiPlatformView(
         var activeInstance: GeminiPlatformView? = null
         @Volatile
         var onUrlChanged: ((String) -> Unit)? = null
+        @Volatile
+        var continuousZipWatchEnabled: Boolean = false
         private const val CHROME_MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
@@ -3246,6 +3254,106 @@ class GeminiPlatformView(
     private var lastReportedUrl: String = ""
     private var zipKeepAliveRunnable: Runnable? = null
     private var zipKeepAliveDeadlineMs: Long = 0L
+    private var continuousWatchRunnable: Runnable? = null
+
+    private fun stopContinuousZipWatch() {
+        continuousWatchRunnable?.let { mainHandler.removeCallbacks(it) }
+        continuousWatchRunnable = null
+    }
+
+    fun setContinuousZipWatch(enabled: Boolean) {
+        continuousZipWatchEnabled = enabled
+        mainHandler.post {
+            if (enabled) {
+                startContinuousZipWatch()
+            } else {
+                stopContinuousZipWatch()
+                try {
+                    webView.evaluateJavascript("window.__dntContSeen = null; window.__dntContPending = null;", null)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun startContinuousZipWatch() {
+        if (!continuousZipWatchEnabled) return
+        if (continuousWatchRunnable != null) return
+        val contJs = listOf(
+            "(function(){",
+            "  try {",
+            "    if (!location.href || location.href.toLowerCase().indexOf('gemini.google.com') < 0) return;",
+            "    if (window.__dntPollZipOnce) return;",
+            "    function qDeep(root, sel) {",
+            "      var out = [];",
+            "      try { var list = root.querySelectorAll(sel); for (var i=0;i<list.length;i++) out.push(list[i]); } catch(e){}",
+            "      try { var all = root.querySelectorAll('*'); for (var j=0;j<all.length;j++){ if (all[j].shadowRoot){ var sub = qDeep(all[j].shadowRoot, sel); for (var k=0;k<sub.length;k++) out.push(sub[k]); } } } catch(e){}",
+            "      return out;",
+            "    }",
+            "    function collectZips() {",
+            "      var els = qDeep(document, 'a, button, [role="button"], [download], [data-test-id*="file"]');",
+            "      var res = [];",
+            "      for (var i=0;i<els.length;i++) {",
+            "        var el = els[i];",
+            "        var txt = ((el.innerText || el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('href') || '') + ' ' + (el.getAttribute('download') || '')).trim();",
+            "        var m = txt.match(/([A-Za-z0-9._-]+\.zip)\b/i);",
+            "        if (!m) continue;",
+            "        var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;",
+            "        if (r && (r.width < 12 || r.height < 12)) continue;",
+            "        var href = (el.getAttribute && el.getAttribute('href') || '').trim();",
+            "        res.push({ el: el, name: m[1], href: href });",
+            "      }",
+            "      return res;",
+            "    }",
+            "    var urlKey = location.href.split('#')[0];",
+            "    var items = collectZips();",
+            "    if (!window.__dntContSeen || window.__dntContUrl !== urlKey) {",
+            "      window.__dntContUrl = urlKey;",
+            "      window.__dntContSeen = {};",
+            "      window.__dntContPending = {};",
+            "      for (var s=0;s<items.length;s++) { window.__dntContSeen[items[s].name.toLowerCase()] = true; }",
+            "      return;",
+            "    }",
+            "    var isGen = !!document.querySelector('button.send-button.stop, button[aria-label*="Stop"], button[aria-label*="D\u1EEBng"]');",
+            "    for (var idx=items.length-1; idx>=0; idx--) {",
+            "      var it = items[idx];",
+            "      var nk = it.name.toLowerCase();",
+            "      if (window.__dntContSeen[nk]) continue;",
+            "      var ticks = (window.__dntContPending[nk] || 0) + 1;",
+            "      window.__dntContPending[nk] = ticks;",
+            "      if (isGen && ticks < 3) continue;",
+            "      window.__dntContSeen[nk] = true;",
+            "      delete window.__dntContPending[nk];",
+            "      try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.setLastClickedZipName) window.DntZipBlobBridge.setLastClickedZipName(it.name); } catch(e){}",
+            "      try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onStepStatus) window.DntZipBlobBridge.onStepStatus('T\u1EF1 \u0111\u1ED9ng t\u1EA3i ZIP m\u1EDBi: ' + it.name); } catch(e){}",
+            "      if (it.href && (it.href.indexOf('http://') === 0 || it.href.indexOf('https://') === 0) && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "        window.DntZipBlobBridge.saveHttpUrl(it.href, '');",
+            "      } else {",
+            "        try { it.el.click(); } catch(e){}",
+            "      }",
+            "      break;",
+            "    }",
+            "  } catch(e) {}",
+            "})();"
+        ).joinToString(" ")
+        val r = object : Runnable {
+            override fun run() {
+                if (activeInstance !== this@GeminiPlatformView || !continuousZipWatchEnabled) {
+                    stopContinuousZipWatch()
+                    return
+                }
+                try {
+                    webView.onResume()
+                    webView.resumeTimers()
+                    webView.evaluateJavascript(contJs, null)
+                } catch (_: Exception) {}
+                if (continuousWatchRunnable != null) {
+                    mainHandler.postDelayed(this, 3000L)
+                }
+            }
+        }
+        continuousWatchRunnable = r
+        mainHandler.postDelayed(r, 2500L)
+    }
 
     private fun stopZipKeepAlive() {
         zipKeepAliveRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -3350,6 +3458,9 @@ class GeminiPlatformView(
                         "})();"
                     ).joinToString("\n")
                     webView.evaluateJavascript(hintJs, null)
+                    if (continuousZipWatchEnabled) {
+                        startContinuousZipWatch()
+                    }
                 }
                 if (awaitingLoadToSend && pendingPrompt.isNotEmpty() && u.contains("gemini.google.com")) {
                     awaitingLoadToSend = false
@@ -3840,6 +3951,7 @@ class GeminiPlatformView(
 
     override fun dispose() {
         stopZipKeepAlive()
+        stopContinuousZipWatch()
         if (activeInstance === this) activeInstance = null
         mainHandler.removeCallbacksAndMessages(null)
         try { webView.destroy() } catch (_: Exception) {}

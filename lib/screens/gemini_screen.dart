@@ -3,15 +3,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/build_monitor_manager.dart';
 import '../services/native_bridge_service.dart';
+import '../services/zip_auto_watcher_service.dart';
 
 class GeminiScreen extends StatefulWidget {
   final BuildMonitorManager monitor;
   final NativeBridgeService nativeBridge;
+  final ZipAutoWatcherService zipWatcher;
 
   const GeminiScreen({
     super.key,
     required this.monitor,
     required this.nativeBridge,
+    required this.zipWatcher,
   });
 
   @override
@@ -495,6 +498,45 @@ class _GeminiScreenState extends State<GeminiScreen> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+            InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () async {
+                final next = !widget.zipWatcher.fullAutoModeActive;
+                final ok = await widget.zipWatcher.setFullAutoMode(next);
+                if (!ok && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Cần bật quyền Quản lý tệp trong Cài đặt để tự đẩy ZIP.'),
+                    ),
+                  );
+                }
+              },
+              child: Container(
+                margin: const EdgeInsets.only(right: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: widget.zipWatcher.fullAutoModeActive
+                      ? const Color(0xFF22C55E).withValues(alpha: 0.18)
+                      : (isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0)),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: widget.zipWatcher.fullAutoModeActive
+                        ? const Color(0xFF22C55E).withValues(alpha: 0.55)
+                        : Colors.transparent,
+                  ),
+                ),
+                child: Text(
+                  widget.zipWatcher.fullAutoModeActive ? '⚡ Tự tải' : 'Tự tải: Tắt',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: widget.zipWatcher.fullAutoModeActive
+                        ? const Color(0xFF22C55E)
+                        : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569)),
+                  ),
+                ),
+              ),
+            ),
             if (autoFix) ...[
               Container(
                 margin: const EdgeInsets.only(right: 4),
@@ -560,7 +602,7 @@ class _GeminiScreenState extends State<GeminiScreen> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: widget.monitor,
+      animation: Listenable.merge([widget.monitor, widget.zipWatcher]),
       builder: (context, _) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final configuredRepos = widget.monitor.configuredGeminiRepos;

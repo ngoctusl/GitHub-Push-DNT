@@ -102,6 +102,8 @@ class ZipAutoWatcherService extends ChangeNotifier {
   bool strictRuleOnly = false;
   int maxZipSizeMb = 200; // 0 = unlimited
   int scanIntervalSeconds = 3;
+  int cancelOldBuildMaxPercent = 20; // 0 = disabled, 1..95 = cancel older build if < %
+  bool geminiContinuousZipWatch = false;
   Map<String, String> repoRules = <String, String>{}; // keyword -> repoFullName
   bool hasPermission = false;
   bool isScanning = false;
@@ -126,6 +128,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
   List<PendingZipUpdate> get pendingUpdates => List.unmodifiable(_pendingUpdates);
   int? get maxWatchedZipBytes => maxZipSizeMb <= 0 ? null : maxZipSizeMb * 1024 * 1024;
+  bool get fullAutoModeActive => enabled && mode == 'auto' && geminiContinuousZipWatch;
 
   void updateRepos(List<GitHubRepo> repos) {
     _repos = List<GitHubRepo>.from(repos);
@@ -139,6 +142,9 @@ class ZipAutoWatcherService extends ChangeNotifier {
     strictRuleOnly = await storage.getStrictRuleOnly();
     maxZipSizeMb = await storage.getMaxZipSizeMb();
     scanIntervalSeconds = await storage.getZipScanSeconds();
+    cancelOldBuildMaxPercent = await storage.getCancelOldBuildMaxPercent();
+    geminiContinuousZipWatch = await storage.getGeminiContinuousZipWatch();
+    await nativeBridge.setGeminiContinuousZipWatch(geminiContinuousZipWatch);
     repoRules = await storage.getZipRepoRules();
     final savedFolder = await storage.getWatchFolder();
     watchFolder = (savedFolder != null && savedFolder.isNotEmpty)
@@ -242,6 +248,36 @@ class ZipAutoWatcherService extends ChangeNotifier {
     maxZipSizeMb = mb < 0 ? 0 : mb;
     await storage.setMaxZipSizeMb(maxZipSizeMb);
     notifyListeners();
+  }
+
+  Future<void> setCancelOldBuildMaxPercent(int percent) async {
+    cancelOldBuildMaxPercent = percent.clamp(0, 95);
+    await storage.setCancelOldBuildMaxPercent(cancelOldBuildMaxPercent);
+    notifyListeners();
+  }
+
+  Future<void> setGeminiContinuousZipWatch(bool value) async {
+    geminiContinuousZipWatch = value;
+    await storage.setGeminiContinuousZipWatch(value);
+    await nativeBridge.setGeminiContinuousZipWatch(value);
+    notifyListeners();
+  }
+
+  Future<bool> setFullAutoMode(bool value) async {
+    if (value) {
+      final ok = await setEnabled(true);
+      if (!ok) return false;
+      await setMode('auto');
+      await setGeminiContinuousZipWatch(true);
+      if (cancelOldBuildMaxPercent <= 0) {
+        await setCancelOldBuildMaxPercent(30);
+      }
+      return true;
+    } else {
+      await setGeminiContinuousZipWatch(false);
+      notifyListeners();
+      return true;
+    }
   }
 
   Future<void> setScanIntervalSeconds(int seconds) async {
@@ -1233,12 +1269,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
       final runningBeforePush = monitor.runsForRepo(targetRepo.fullName).where((r) => r.isRunning).toList();
       final verPrefix = item.detectedVersion != null ? 'v${item.detectedVersion} • ' : '';
       String pushNoticeBody;
+      final cancelMax = cancelOldBuildMaxPercent;
       if (runningBeforePush.isNotEmpty) {
         final activeRun = runningBeforePush.first;
         final est = monitor.estimateBuildProgress(targetRepo.fullName, activeRun);
-        pushNoticeBody = est.percent < 20
-            ? 'Đẩy code 0% • Đã hủy build cũ #${activeRun.runNumber} (${est.percent}%)'
-            : 'Đẩy code 0% • Build cũ #${activeRun.runNumber} vẫn chạy';
+        pushNoticeBody = (cancelMax > 0 && est.percent < cancelMax)
+            ? 'Đẩy code 0% • Đã hủy build cũ #${activeRun.runNumber} (${est.percent}% < $cancelMax%)'
+            : 'Đẩy code 0% • Build cũ #${activeRun.runNumber} (${est.percent}%) vẫn chạy';
       } else {
         pushNoticeBody = 'Đẩy code 0% • ${verPrefix}${item.changedCount} tệp lên GitHub';
       }
@@ -1251,7 +1288,9 @@ class ZipAutoWatcherService extends ChangeNotifier {
         openTab: 'projects',
         progress: 0,
       );
-      await monitor.cancelEarlyRunningBuilds(targetRepo.fullName, maxPercent: 20);
+      if (cancelMax > 0) {
+        await monitor.cancelEarlyRunningBuilds(targetRepo.fullName, maxPercent: cancelMax);
+      }
       final verTag = item.detectedVersion != null ? 'v${item.detectedVersion} ' : '';
       int lastNotifPct = -1;
       await api.atomicPushFiles(

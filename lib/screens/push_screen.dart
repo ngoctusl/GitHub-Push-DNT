@@ -475,8 +475,9 @@ class _PushScreenState extends State<PushScreen> {
     if (runningBuilds.isNotEmpty) {
       final activeRun = runningBuilds.first;
       final est = widget.monitor.estimateBuildProgress(repo.fullName, activeRun);
-      final cancelNote = est.percent < 20
-          ? 'Bản cũ đang dưới 20% nên sẽ tự hủy để chạy bản mới.'
+      final cancelMax = widget.zipWatcher.cancelOldBuildMaxPercent;
+      final cancelNote = (cancelMax > 0 && est.percent < cancelMax)
+          ? 'Bản cũ đang dưới $cancelMax% nên sẽ tự hủy để chạy bản mới.'
           : 'GitHub sẽ tạo bản build mới từ đầu (bản cũ vẫn chạy song song).';
       final proceedRunning = await showDialog<bool>(
         context: context,
@@ -505,7 +506,10 @@ class _PushScreenState extends State<PushScreen> {
     });
 
     try {
-      await widget.monitor.cancelEarlyRunningBuilds(repo.fullName, maxPercent: 20);
+      final cancelMaxPush = widget.zipWatcher.cancelOldBuildMaxPercent;
+      if (cancelMaxPush > 0) {
+        await widget.monitor.cancelEarlyRunningBuilds(repo.fullName, maxPercent: cancelMaxPush);
+      }
       final newSha = await widget.api.atomicPushFiles(
         owner: repo.owner,
         repo: repo.name,

@@ -261,6 +261,15 @@ class NativeBridgeService {
 
 
 
+  Future<void> setGeminiContinuousZipWatch(bool enabled) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('geminiSetContinuousZipWatch', {
+        'enabled': enabled,
+      });
+    } catch (_) {}
+  }
+
   Future<bool> sendErrorToGeminiTab({
     required String url,
     required String prompt,

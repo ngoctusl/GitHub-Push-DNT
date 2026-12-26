@@ -409,6 +409,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       GeminiScreen(
         monitor: _monitor,
         nativeBridge: _nativeBridge,
+        zipWatcher: _zipWatcher,
       ),
       SettingsScreen(
         currentUser: _currentUser,

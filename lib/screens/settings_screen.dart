@@ -653,6 +653,106 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       ],
                     ),
                     const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                      decoration: BoxDecoration(
+                        color: w.fullAutoModeActive
+                            ? const Color(0xFF22C55E).withValues(alpha: 0.10)
+                            : Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: w.fullAutoModeActive
+                              ? const Color(0xFF22C55E).withValues(alpha: 0.45)
+                              : Theme.of(context).dividerColor,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: const Text(
+                              'Chế độ Tự động giám sát, tải ZIP & cập nhật',
+                              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                            ),
+                            subtitle: Text(
+                              w.fullAutoModeActive
+                                  ? 'Đang bật toàn trình: Giám sát Gemini -> Tải ZIP -> Đẩy & hủy build cũ (< ${w.cancelOldBuildMaxPercent}%)'
+                                  : '1 chạm bật đồng bộ: Tự canh Gemini tải ZIP mới, tự đẩy GitHub & hủy build cũ dưới ngưỡng %',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            value: w.fullAutoModeActive,
+                            onChanged: (v) async {
+                              final ok = await w.setFullAutoMode(v);
+                              if (!ok && mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Hãy cấp quyền Quản lý tệp trong Cài đặt rồi bật lại công tắc.'),
+                                  ),
+                                );
+                              }
+                            },
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: const Text(
+                              'Tự động giám sát & tải file ZIP mới trên Gemini',
+                              style: TextStyle(fontSize: 13),
+                            ),
+                            subtitle: const Text(
+                              'Tự phát hiện và tải ngay file ZIP mới xuất hiện trong khung chat Gemini (bỏ qua file cũ)',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                            value: w.geminiContinuousZipWatch,
+                            onChanged: (v) => w.setGeminiContinuousZipWatch(v),
+                          ),
+                          const Divider(height: 14),
+                          Row(
+                            children: [
+                              const Icon(Icons.cancel_schedule_send_outlined, size: 17, color: Color(0xFFF59E0B)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  w.cancelOldBuildMaxPercent <= 0
+                                      ? 'Hủy build bản cũ: Đang tắt (giữ bản cũ chạy song song)'
+                                      : 'Hủy build bản cũ nếu tiến độ < ${w.cancelOldBuildMaxPercent}%',
+                                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final pct in const [0, 20, 30, 50, 70, 85])
+                                ChoiceChip(
+                                  label: Text(
+                                    pct == 0 ? 'Tắt' : '$pct%',
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                  selected: w.cancelOldBuildMaxPercent == pct,
+                                  onSelected: (_) => w.setCancelOldBuildMaxPercent(pct),
+                                ),
+                            ],
+                          ),
+                          Slider(
+                            value: w.cancelOldBuildMaxPercent.toDouble(),
+                            min: 0,
+                            max: 95,
+                            divisions: 19,
+                            label: w.cancelOldBuildMaxPercent == 0
+                                ? 'Tắt'
+                                : '${w.cancelOldBuildMaxPercent}%',
+                            onChanged: (val) => w.setCancelOldBuildMaxPercent(val.round()),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Tự canh thư mục khi tải ZIP mới'),
