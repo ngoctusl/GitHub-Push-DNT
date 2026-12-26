@@ -4,11 +4,13 @@ import '../core/models.dart';
 import '../services/build_monitor_manager.dart';
 import '../services/github_api_service.dart';
 import '../services/native_bridge_service.dart';
+import '../services/zip_auto_watcher_service.dart';
 
 class BuildsScreen extends StatefulWidget {
   final GitHubApiService api;
   final BuildMonitorManager monitor;
   final NativeBridgeService nativeBridge;
+  final ZipAutoWatcherService zipWatcher;
   final GitHubRepo? selectedRepo;
   final VoidCallback? onSwitchToGemini;
 
@@ -17,6 +19,7 @@ class BuildsScreen extends StatefulWidget {
     required this.api,
     required this.monitor,
     required this.nativeBridge,
+    required this.zipWatcher,
     required this.selectedRepo,
     this.onSwitchToGemini,
   });
@@ -64,6 +67,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
     bool autoPruneReleases = savedKeep >= 1;
     int keepReleases = savedKeep >= 1 ? savedKeep : 3;
     bool autoPruneArtifacts = widget.monitor.pruneArtifactsFor(repoFullName);
+    bool autoMonitorFiles = widget.zipWatcher.isRepoAutoMonitorEnabled(repoFullName);
     bool cleaningNow = false;
     String? cleanupFeedback;
 
@@ -117,7 +121,51 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       color: isShareLink ? const Color(0xFFF59E0B) : cs.outline,
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: autoMonitorFiles
+                          ? const Color(0xFF22C55E).withValues(alpha: 0.10)
+                          : cs.surfaceContainerHighest.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: autoMonitorFiles
+                            ? const Color(0xFF22C55E).withValues(alpha: 0.45)
+                            : cs.outlineVariant.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.file_download_done_rounded,
+                          size: 18,
+                          color: autoMonitorFiles ? const Color(0xFF22C55E) : cs.outline,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Theo dõi & tự tải/đẩy file ZIP',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                              ),
+                              Text(
+                                'Tắt nếu chỉ muốn theo dõi build mà không tự tải/đẩy ZIP cho dự án này',
+                                style: TextStyle(fontSize: 10.5, color: Colors.grey),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          value: autoMonitorFiles,
+                          onChanged: (v) => setDlgState(() => autoMonitorFiles = v),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
@@ -311,6 +359,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                   'url': '',
                   'keepReleases': 3,
                   'pruneArtifacts': false,
+                  'autoMonitorFiles': true,
                 }),
                 child: const Text('Mặc định'),
               ),
@@ -324,6 +373,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                   'url': urlCtrl.text.trim(),
                   'keepReleases': autoPruneReleases ? keepReleases : 0,
                   'pruneArtifacts': autoPruneArtifacts,
+                  'autoMonitorFiles': autoMonitorFiles,
                 }),
                 child: const Text('Lưu'),
               ),
@@ -338,6 +388,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
     await widget.monitor.setRepoGeminiChatUrl(repoFullName, (result['url'] ?? '').toString());
     await widget.monitor.setRepoKeepReleases(repoFullName, (result['keepReleases'] as int?) ?? 3);
     await widget.monitor.setRepoPruneArtifacts(repoFullName, result['pruneArtifacts'] == true);
+    await widget.zipWatcher.setRepoAutoMonitor(repoFullName, result['autoMonitorFiles'] != false);
     if (!mounted) return;
     final shown = widget.monitor.displayNameFor(repoFullName);
     final keepNow = widget.monitor.keepReleasesFor(repoFullName);

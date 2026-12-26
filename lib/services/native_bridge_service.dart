@@ -261,10 +261,16 @@ class NativeBridgeService {
 
 
 
-  Future<void> setGeminiContinuousZipWatch(bool enabled) async {
+  Future<void> setGeminiContinuousZipWatch(
+    bool enabled, {
+    List<String> allowedUrls = const <String>[],
+    bool restrictToAllowedUrls = false,
+  }) async {
     try {
       await _channel.invokeMethod<bool>('geminiSetContinuousZipWatch', {
         'enabled': enabled,
+        'allowedUrls': allowedUrls,
+        'restrictToAllowedUrls': restrictToAllowedUrls,
       });
     } catch (_) {}
   }

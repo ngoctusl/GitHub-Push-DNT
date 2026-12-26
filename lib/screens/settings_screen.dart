@@ -749,6 +749,86 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                                 : '${w.cancelOldBuildMaxPercent}%',
                             onChanged: (val) => w.setCancelOldBuildMaxPercent(val.round()),
                           ),
+                          const Divider(height: 14),
+                          Builder(
+                            builder: (_) {
+                              final allRepoNames = <String>{
+                                ...widget.monitor.watchedRepos,
+                                ...widget.repos.map((r) => r.fullName),
+                              }.toList()
+                                ..sort((a, b) => widget.monitor
+                                    .displayNameFor(a)
+                                    .toLowerCase()
+                                    .compareTo(widget.monitor.displayNameFor(b).toLowerCase()));
+                              final enabledCount = allRepoNames
+                                  .where((r) => w.isRepoAutoMonitorEnabled(r))
+                                  .length;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(Icons.checklist_rounded, size: 17, color: Color(0xFF38BDF8)),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          'Dự án theo dõi & tải file riêng lẻ ($enabledCount/${allRepoNames.length})',
+                                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (allRepoNames.isEmpty)
+                                    const Padding(
+                                      padding: EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        'Kết nối GitHub để chọn từng dự án theo dõi tải file.',
+                                        style: TextStyle(fontSize: 11.5, color: Colors.grey),
+                                      ),
+                                    )
+                                  else ...[
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      children: [
+                                        TextButton(
+                                          style: TextButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                          ),
+                                          onPressed: () => w.setAllReposAutoMonitor(allRepoNames, true),
+                                          child: const Text('Chọn tất cả', style: TextStyle(fontSize: 11.5)),
+                                        ),
+                                        TextButton(
+                                          style: TextButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                          ),
+                                          onPressed: () => w.setAllReposAutoMonitor(allRepoNames, false),
+                                          child: const Text('Bỏ chọn tất cả', style: TextStyle(fontSize: 11.5)),
+                                        ),
+                                      ],
+                                    ),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final fullName in allRepoNames)
+                                          FilterChip(
+                                            label: Text(
+                                              widget.monitor.displayNameFor(fullName),
+                                              style: const TextStyle(fontSize: 11.5),
+                                            ),
+                                            selected: w.isRepoAutoMonitorEnabled(fullName),
+                                            onSelected: (sel) => w.setRepoAutoMonitor(fullName, sel),
+                                            visualDensity: VisualDensity.compact,
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ],
+                              );
+                            },
+                          ),
                         ],
                       ),
                     ),

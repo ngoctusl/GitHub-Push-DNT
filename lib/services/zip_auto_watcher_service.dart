@@ -104,6 +104,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   int scanIntervalSeconds = 3;
   int cancelOldBuildMaxPercent = 20; // 0 = disabled, 1..95 = cancel older build if < %
   bool geminiContinuousZipWatch = false;
+  Map<String, bool> _repoAutoMonitor = <String, bool>{};
   Map<String, String> repoRules = <String, String>{}; // keyword -> repoFullName
   bool hasPermission = false;
   bool isScanning = false;
@@ -144,7 +145,8 @@ class ZipAutoWatcherService extends ChangeNotifier {
     scanIntervalSeconds = await storage.getZipScanSeconds();
     cancelOldBuildMaxPercent = await storage.getCancelOldBuildMaxPercent();
     geminiContinuousZipWatch = await storage.getGeminiContinuousZipWatch();
-    await nativeBridge.setGeminiContinuousZipWatch(geminiContinuousZipWatch);
+    _repoAutoMonitor = await storage.getRepoGeminiAutoDownloadMap();
+    await syncGeminiContinuousWatchToNative();
     repoRules = await storage.getZipRepoRules();
     final savedFolder = await storage.getWatchFolder();
     watchFolder = (savedFolder != null && savedFolder.isNotEmpty)
@@ -256,10 +258,50 @@ class ZipAutoWatcherService extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool isRepoAutoMonitorEnabled(String repoFullName) {
+    return _repoAutoMonitor[repoFullName] ?? true;
+  }
+
+  Future<void> setRepoAutoMonitor(String repoFullName, bool enabled) async {
+    _repoAutoMonitor[repoFullName] = enabled;
+    await storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
+    await syncGeminiContinuousWatchToNative();
+    notifyListeners();
+  }
+
+  Future<void> setAllReposAutoMonitor(Iterable<String> repoFullNames, bool enabled) async {
+    for (final fullName in repoFullNames) {
+      _repoAutoMonitor[fullName] = enabled;
+    }
+    await storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
+    await syncGeminiContinuousWatchToNative();
+    notifyListeners();
+  }
+
+  Future<void> syncGeminiContinuousWatchToNative() async {
+    final restrict = _repoAutoMonitor.values.any((v) => v == false);
+    final allowedUrls = <String>[];
+    if (restrict) {
+      for (final repo in monitor.configuredGeminiRepos) {
+        if (isRepoAutoMonitorEnabled(repo)) {
+          final u = monitor.geminiChatUrlFor(repo);
+          if (u != null && u.trim().isNotEmpty) {
+            allowedUrls.add(u.trim());
+          }
+        }
+      }
+    }
+    await nativeBridge.setGeminiContinuousZipWatch(
+      geminiContinuousZipWatch,
+      allowedUrls: allowedUrls,
+      restrictToAllowedUrls: restrict,
+    );
+  }
+
   Future<void> setGeminiContinuousZipWatch(bool value) async {
     geminiContinuousZipWatch = value;
     await storage.setGeminiContinuousZipWatch(value);
-    await nativeBridge.setGeminiContinuousZipWatch(value);
+    await syncGeminiContinuousWatchToNative();
     notifyListeners();
   }
 
@@ -1166,6 +1208,11 @@ class ZipAutoWatcherService extends ChangeNotifier {
           changedCount: changedCount,
         );
 
+        if (!manual && !isRepoAutoMonitorEnabled(matchedRepo.fullName)) {
+          lastScanStatus = 'Bỏ qua ${p.basename(f.path)} (${monitor.displayNameFor(matchedRepo.fullName)} đang tắt theo dõi tự động).';
+          notifyListeners();
+          continue;
+        }
         if (mode == 'auto' && !manual && safeForAuto) {
           await pushPendingUpdate(pending, isAutoMode: true);
         } else {

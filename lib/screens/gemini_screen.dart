@@ -498,44 +498,72 @@ class _GeminiScreenState extends State<GeminiScreen> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () async {
-                final next = !widget.zipWatcher.fullAutoModeActive;
-                final ok = await widget.zipWatcher.setFullAutoMode(next);
-                if (!ok && mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Cần bật quyền Quản lý tệp trong Cài đặt để tự đẩy ZIP.'),
-                    ),
-                  );
-                }
-              },
-              child: Container(
-                margin: const EdgeInsets.only(right: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: widget.zipWatcher.fullAutoModeActive
-                      ? const Color(0xFF22C55E).withValues(alpha: 0.18)
-                      : (isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0)),
+            Builder(
+              builder: (_) {
+                final repoEnabled = matchedRepo == null ||
+                    widget.zipWatcher.isRepoAutoMonitorEnabled(matchedRepo);
+                final isOn = widget.zipWatcher.fullAutoModeActive && repoEnabled;
+                return InkWell(
                   borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                    color: widget.zipWatcher.fullAutoModeActive
-                        ? const Color(0xFF22C55E).withValues(alpha: 0.55)
-                        : Colors.transparent,
+                  onTap: () async {
+                    if (matchedRepo != null && widget.zipWatcher.fullAutoModeActive) {
+                      final nextRepo = !repoEnabled;
+                      await widget.zipWatcher.setRepoAutoMonitor(matchedRepo, nextRepo);
+                      if (mounted) {
+                        final name = widget.monitor.displayNameFor(matchedRepo);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            duration: const Duration(seconds: 2),
+                            content: Text(
+                              nextRepo
+                                  ? 'Đã bật tự tải & đẩy ZIP cho $name'
+                                  : 'Đã tắt tự tải & đẩy ZIP cho $name',
+                            ),
+                          ),
+                        );
+                      }
+                      return;
+                    }
+                    final next = !widget.zipWatcher.fullAutoModeActive;
+                    if (next && matchedRepo != null && !repoEnabled) {
+                      await widget.zipWatcher.setRepoAutoMonitor(matchedRepo, true);
+                    }
+                    final ok = await widget.zipWatcher.setFullAutoMode(next);
+                    if (!ok && mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Cần bật quyền Quản lý tệp trong Cài đặt để tự đẩy ZIP.'),
+                        ),
+                      );
+                    }
+                  },
+                  child: Container(
+                    margin: const EdgeInsets.only(right: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: isOn
+                          ? const Color(0xFF22C55E).withValues(alpha: 0.18)
+                          : (isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0)),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: isOn
+                            ? const Color(0xFF22C55E).withValues(alpha: 0.55)
+                            : Colors.transparent,
+                      ),
+                    ),
+                    child: Text(
+                      isOn ? '⚡ Tự tải' : 'Tự tải: Tắt',
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: isOn
+                            ? const Color(0xFF22C55E)
+                            : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569)),
+                      ),
+                    ),
                   ),
-                ),
-                child: Text(
-                  widget.zipWatcher.fullAutoModeActive ? '⚡ Tự tải' : 'Tự tải: Tắt',
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                    color: widget.zipWatcher.fullAutoModeActive
-                        ? const Color(0xFF22C55E)
-                        : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569)),
-                  ),
-                ),
-              ),
+                );
+              },
             ),
             if (autoFix) ...[
               Container(

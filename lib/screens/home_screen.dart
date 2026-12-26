@@ -388,6 +388,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         api: _api,
         monitor: _monitor,
         nativeBridge: _nativeBridge,
+        zipWatcher: _zipWatcher,
         selectedRepo: _selectedRepo,
         onSwitchToGemini: () => setState(() => _tabIndex = 2),
       ),

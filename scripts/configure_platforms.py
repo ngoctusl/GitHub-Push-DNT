@@ -2100,7 +2100,12 @@ class MainActivity : FlutterActivity() {
                 }
                 "geminiSetContinuousZipWatch" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
+                    val restrict = call.argument<Boolean>("restrictToAllowedUrls") ?: false
+                    val rawUrls = call.argument<List<*>>("allowedUrls") ?: emptyList<Any>()
+                    val urls = rawUrls.mapNotNull { it?.toString()?.trim() }.filter { it.isNotEmpty() }
                     GeminiPlatformView.continuousZipWatchEnabled = enabled
+                    GeminiPlatformView.continuousRestrictUrls = restrict
+                    GeminiPlatformView.continuousAllowedUrls = urls
                     GeminiPlatformView.activeInstance?.setContinuousZipWatch(enabled)
                     result.success(true)
                 }
@@ -3242,6 +3247,15 @@ class GeminiPlatformView(
         var onUrlChanged: ((String) -> Unit)? = null
         @Volatile
         var continuousZipWatchEnabled: Boolean = false
+        @Volatile
+        var continuousRestrictUrls: Boolean = false
+        @Volatile
+        var continuousAllowedUrls: List<String> = emptyList()
+
+        fun normalizeChatUrl(raw: String?): String {
+            val s = (raw ?: "").trim().substringBefore('#').substringBefore('?').trimEnd('/')
+            return s.lowercase(java.util.Locale.ROOT)
+        }
         private const val CHROME_MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
@@ -3289,46 +3303,133 @@ class GeminiPlatformView(
             "      try { var all = root.querySelectorAll('*'); for (var j=0;j<all.length;j++){ if (all[j].shadowRoot){ var sub = qDeep(all[j].shadowRoot, sel); for (var k=0;k<sub.length;k++) out.push(sub[k]); } } } catch(e){}",
             "      return out;",
             "    }",
-            "    function collectZips() {",
-            "      var els = qDeep(document, 'a, button, [role=\"button\"], [download], [data-test-id*=\"file\"]');",
-            "      var res = [];",
-            "      for (var i=0;i<els.length;i++) {",
-            "        var el = els[i];",
-            "        var txt = ((el.innerText || el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('href') || '') + ' ' + (el.getAttribute('download') || '')).trim();",
-            "        var m = txt.match(/([A-Za-z0-9._-]+\\.zip)\\b/i);",
-            "        if (!m) continue;",
-            "        var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;",
-            "        if (r && (r.width < 12 || r.height < 12)) continue;",
-            "        var href = (el.getAttribute && el.getAttribute('href') || '').trim();",
-            "        res.push({ el: el, name: m[1], href: href });",
+            "    function isUserPromptArea(el) {",
+            "      try { if (el && el.closest && el.closest('user-query, .user-query-container, [data-test-id*=\"user-query\"], .query-text, rich-textarea')) return true; } catch(e){}",
+            "      return false;",
+            "    }",
+            "    function collectZipLinks() {",
+            "      var out = []; var seen = new Set();",
+            "      function pushU(el){ if (el && !seen.has(el)) { seen.add(el); out.push(el); } }",
+            "      qDeep(document, 'span, div, p, small').forEach(function(leaf){",
+            "        if (leaf.children && leaf.children.length > 0) return;",
+            "        if (isUserPromptArea(leaf)) return;",
+            "        var lt = (leaf.textContent || '').trim().toLowerCase();",
+            "        var ok = (lt === 'zip' || lt === 'tệp' || lt === 'file' || lt.endsWith('.zip') || /^zip(\\s|[·•\\-]|$)/i.test(lt) || /^tệp(\\s|[·•\\-]|$)/i.test(lt));",
+            "        if (!ok) return;",
+            "        var card = null; var p = leaf.parentElement;",
+            "        for (var k=0; k<6 && p; k++, p = p.parentElement) {",
+            "          var pt = ((p.innerText || p.textContent) || '').trim();",
+            "          if (pt.length > 3 && pt.length <= 280) {",
+            "            var btns = p.querySelectorAll('button, a[href], [role=\"button\"]');",
+            "            if (btns && btns.length > 0) {",
+            "              for (var bi=0; bi<btns.length; bi++) {",
+            "                var bl = ((btns[bi].getAttribute('aria-label') || '') + ' ' + (btns[bi].getAttribute('title') || '') + ' ' + (btns[bi].textContent || '')).toLowerCase();",
+            "                if (bl.indexOf('tải') >= 0 || bl.indexOf('download') >= 0 || bl.indexOf('save') >= 0) { card = btns[bi]; break; }",
+            "              }",
+            "              if (!card) card = btns[btns.length - 1];",
+            "              break;",
+            "            }",
+            "            if (p.querySelector('svg, mat-icon')) { card = p; break; }",
+            "          }",
+            "        }",
+            "        if (!card && leaf.closest) card = leaf.closest('button, a[href], [role=\"button\"]');",
+            "        if (card) pushU(card);",
+            "      });",
+            "      qDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
+            "        if (isUserPromptArea(el)) return;",
+            "        var h = (el.getAttribute('href') || '').toLowerCase();",
+            "        var d = (el.getAttribute('download') || '').toLowerCase();",
+            "        var it = ((el.innerText || el.textContent) || '').trim();",
+            "        var tc = (el.textContent || '').trim();",
+            "        var itl = it.toLowerCase();",
+            "        var a = (el.getAttribute('aria-label') || '').toLowerCase();",
+            "        var ti = (el.getAttribute('title') || '').toLowerCase();",
+            "        var cl = a + ' ' + ti;",
+            "        if (h.indexOf('.zip') >= 0 || d.indexOf('.zip') >= 0 || a.indexOf('.zip') >= 0 || ti.indexOf('.zip') >= 0) { pushU(el); return; }",
+            "        if (it.length > 0 && it.length <= 220 && (itl.indexOf('.zip') >= 0 || /(^|[\\s])zip($|[\\s·•\\-])/i.test(it) || /[0-9a-z_-]zip$/i.test(tc))) { pushU(el); return; }",
+            "        var isDl = (cl.indexOf('tải xuống') >= 0 || cl.indexOf('download') >= 0 || cl.indexOf('tải tệp') >= 0 || itl === 'download' || itl === 'file_download' || itl === 'sim_card_download');",
+            "        if (isDl && cl.indexOf('hình ảnh') < 0 && cl.indexOf('image') < 0) { pushU(el); return; }",
+            "      });",
+            "      return out;",
+            "    }",
+            "    function cardLabelOf(el){",
+            "      function cln(s){ return (s || '').replace(/\\s+/g, ' ').trim(); }",
+            "      var direct = cln((el.innerText || el.textContent) || '');",
+            "      var aria = cln(el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title')) || '');",
+            "      if (direct.length >= 6 && direct.length <= 140 && direct.toLowerCase() !== 'zip') return direct;",
+            "      if (aria.length >= 6 && aria.length <= 140) return aria;",
+            "      var p = el.parentElement;",
+            "      for (var k=0; k<6 && p; k++, p = p.parentElement) {",
+            "        var pt = cln((p.innerText || p.textContent) || '');",
+            "        if (pt.length >= 6 && pt.length <= 240 && pt.toLowerCase() !== 'zip') return pt.slice(0, 120);",
             "      }",
-            "      return res;",
+            "      return direct || aria || 'ZIP';",
+            "    }",
+            "    function keyOf(el, idx){",
+            "      var h = (el.getAttribute && el.getAttribute('href') || '').trim();",
+            "      if (h) return 'h:' + h;",
+            "      var lbl = cardLabelOf(el).toLowerCase().replace(/\\s+/g, ' ').trim();",
+            "      var zm = lbl.match(/([a-z0-9._-]+\\.zip)\\b/i);",
+            "      if (zm && zm[1]) return 'z:' + zm[1];",
+            "      if (lbl && lbl !== 'zip') return 't:' + lbl;",
+            "      return 'i:' + idx;",
+            "    }",
+            "    function pickBest(el){",
+            "      if (!el || !el.querySelectorAll) return el;",
+            "      var btns = el.querySelectorAll('button, a[href], [role=\"button\"]');",
+            "      for (var i=0; i<btns.length; i++) {",
+            "        var b = btns[i];",
+            "        var lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '')).toLowerCase();",
+            "        if (lbl.indexOf('download') >= 0 || lbl.indexOf('tải') >= 0 || lbl.indexOf('save') >= 0) return b;",
+            "      }",
+            "      return btns.length > 0 ? btns[0] : el;",
+            "    }",
+            "    function dispatchReal(target){",
+            "      if (!target) return;",
+            "      try { target.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch(e){}",
+            "      var opts = { bubbles: true, cancelable: true, composed: true, view: window };",
+            "      try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch(e){}",
+            "      try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch(e){}",
+            "      try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch(e){}",
+            "      try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch(e){}",
+            "      try { target.click(); } catch(e){ try { target.dispatchEvent(new MouseEvent('click', opts)); } catch(e2){} }",
             "    }",
             "    var urlKey = location.href.split('#')[0];",
-            "    var items = collectZips();",
+            "    var items = collectZipLinks();",
             "    if (!window.__dntContSeen || window.__dntContUrl !== urlKey) {",
             "      window.__dntContUrl = urlKey;",
             "      window.__dntContSeen = {};",
             "      window.__dntContPending = {};",
-            "      for (var s=0;s<items.length;s++) { window.__dntContSeen[items[s].name.toLowerCase()] = true; }",
+            "      window.__dntContTries = {};",
+            "      for (var s=0; s<items.length; s++) { window.__dntContSeen[keyOf(items[s], s)] = true; }",
             "      return;",
             "    }",
             "    var isGen = !!document.querySelector('button.send-button.stop, button[aria-label*=\"Stop\"], button[aria-label*=\"Dừng\"]');",
             "    for (var idx=items.length-1; idx>=0; idx--) {",
-            "      var it = items[idx];",
-            "      var nk = it.name.toLowerCase();",
-            "      if (window.__dntContSeen[nk]) continue;",
-            "      var ticks = (window.__dntContPending[nk] || 0) + 1;",
-            "      window.__dntContPending[nk] = ticks;",
+            "      var el = items[idx];",
+            "      var k = keyOf(el, idx);",
+            "      if (window.__dntContSeen[k]) continue;",
+            "      var ticks = (window.__dntContPending[k] || 0) + 1;",
+            "      window.__dntContPending[k] = ticks;",
             "      if (isGen && ticks < 3) continue;",
-            "      window.__dntContSeen[nk] = true;",
-            "      delete window.__dntContPending[nk];",
-            "      try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.setLastClickedZipName) window.DntZipBlobBridge.setLastClickedZipName(it.name); } catch(e){}",
-            "      try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onStepStatus) window.DntZipBlobBridge.onStepStatus('T\u1EF1 \u0111\u1ED9ng t\u1EA3i ZIP m\u1EDBi: ' + it.name); } catch(e){}",
-            "      if (it.href && (it.href.indexOf('http://') === 0 || it.href.indexOf('https://') === 0) && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
-            "        window.DntZipBlobBridge.saveHttpUrl(it.href, '');",
+            "      var tries = (window.__dntContTries[k] || 0) + 1;",
+            "      window.__dntContTries[k] = tries;",
+            "      var lbl = cardLabelOf(el);",
+            "      var zm = lbl.match(/([A-Za-z0-9._-]+\\.zip)\\b/i);",
+            "      var zName = (zm && zm[1]) ? zm[1] : lbl.slice(0, 60);",
+            "      try { if (zm && zm[1] && window.DntZipBlobBridge && window.DntZipBlobBridge.setLastClickedZipName) window.DntZipBlobBridge.setLastClickedZipName(zm[1]); } catch(e){}",
+            "      try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onStepStatus) window.DntZipBlobBridge.onStepStatus('Tự động tải ZIP mới: ' + zName); } catch(e){}",
+            "      var target = pickBest(el);",
+            "      var href = (target && target.getAttribute && target.getAttribute('href') || '').trim();",
+            "      if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "        window.__dntContSeen[k] = true;",
+            "        window.DntZipBlobBridge.saveHttpUrl(href, '');",
             "      } else {",
-            "        try { it.el.click(); } catch(e){}",
+            "        dispatchReal(target);",
+            "        if (tries >= 2 || window.__dntZipDownloadStarted) {",
+            "          window.__dntContSeen[k] = true;",
+            "          window.__dntZipDownloadStarted = false;",
+            "        }",
             "      }",
             "      break;",
             "    }",
@@ -3342,9 +3443,16 @@ class GeminiPlatformView(
                     return
                 }
                 try {
-                    webView.onResume()
-                    webView.resumeTimers()
-                    webView.evaluateJavascript(contJs, null)
+                    var allowThisUrl = true
+                    if (continuousRestrictUrls) {
+                        val curNorm = normalizeChatUrl(webView.url)
+                        allowThisUrl = curNorm.isNotEmpty() && continuousAllowedUrls.any { normalizeChatUrl(it) == curNorm }
+                    }
+                    if (allowThisUrl) {
+                        webView.onResume()
+                        webView.resumeTimers()
+                        webView.evaluateJavascript(contJs, null)
+                    }
                 } catch (_: Exception) {}
                 if (continuousWatchRunnable != null) {
                     mainHandler.postDelayed(this, 3000L)
