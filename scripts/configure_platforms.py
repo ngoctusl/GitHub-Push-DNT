@@ -3276,7 +3276,8 @@ class GeminiPlatformView(
 
         fun normalizeChatUrl(raw: String?): String {
             val s = (raw ?: "").trim().substringBefore('#').substringBefore('?').trimEnd('/')
-            return s.lowercase(java.util.Locale.ROOT)
+                .lowercase(java.util.Locale.ROOT)
+            return s.replace(Regex("://gemini\\.google\\.com/u/\\d+/"), "://gemini.google.com/")
         }
         private const val CHROME_MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -3318,7 +3319,39 @@ class GeminiPlatformView(
             "(function(){",
             "  try {",
             "    if (!location.href || location.href.toLowerCase().indexOf('gemini.google.com') < 0) return;",
-            "    if (window.__dntPollZipOnce) return;",
+            "    if (window.__dntErrZipTimer) return;",
+            "    if (!window.__dntDownloadHooked) {",
+            "      window.__dntDownloadHooked = true;",
+            "      function dntSendBlobUrl(url, name){",
+            "        try {",
+            "          fetch(url).then(function(r){ return r.blob(); }).then(function(b){",
+            "            var rd = new FileReader();",
+            "            rd.onloadend = function(){",
+            "              var res = rd.result || '';",
+            "              var idx = res.indexOf(',');",
+            "              var b64 = idx >= 0 ? res.substring(idx + 1) : res;",
+            "              if (window.DntZipBlobBridge && b64) {",
+            "                window.__dntZipDownloadStarted = true;",
+            "                window.DntZipBlobBridge.saveBase64File(name || 'gemini_fix.zip', b64);",
+            "              }",
+            "            };",
+            "            rd.readAsDataURL(b);",
+            "          }).catch(function(){});",
+            "        } catch(e){}",
+            "      }",
+            "      var dntOrigAnchorClick = HTMLAnchorElement.prototype.click;",
+            "      HTMLAnchorElement.prototype.click = function(){",
+            "        try {",
+            "          var h = this.href || '';",
+            "          var dl = this.getAttribute('download') || '';",
+            "          if (h.indexOf('blob:') === 0) {",
+            "            dntSendBlobUrl(h, dl || 'gemini_fix.zip');",
+            "            return;",
+            "          }",
+            "        } catch(e){}",
+            "        return dntOrigAnchorClick.apply(this, arguments);",
+            "      };",
+            "    }",
             "    function qDeep(root, sel) {",
             "      var out = [];",
             "      try { var list = root.querySelectorAll(sel); for (var i=0;i<list.length;i++) out.push(list[i]); } catch(e){}",
@@ -3423,7 +3456,23 @@ class GeminiPlatformView(
             "      window.__dntContSeen = {};",
             "      window.__dntContPending = {};",
             "      window.__dntContTries = {};",
-            "      for (var s=0; s<items.length; s++) { window.__dntContSeen[keyOf(items[s], s)] = true; }",
+            "      for (var s=0; s<items.length; s++) {",
+            "        var sk = keyOf(items[s], s);",
+            "        if (s === items.length - 1) {",
+            "          var slbl = cardLabelOf(items[s]);",
+            "          var szm = slbl.match(/([A-Za-z0-9._-]+\\.zip)\\b/i);",
+            "          var sName = (szm && szm[1]) ? szm[1] : '';",
+            "          var alreadyDl = true;",
+            "          try {",
+            "            if (sName && window.DntZipBlobBridge && window.DntZipBlobBridge.isZipAlreadyDownloaded) {",
+            "              alreadyDl = !!window.DntZipBlobBridge.isZipAlreadyDownloaded(sName, sk);",
+            "            }",
+            "          } catch(e){ alreadyDl = true; }",
+            "          if (alreadyDl) { window.__dntContSeen[sk] = true; }",
+            "        } else {",
+            "          window.__dntContSeen[sk] = true;",
+            "        }",
+            "      }",
             "      return;",
             "    }",
             "    var isGen = !!document.querySelector('button.send-button.stop, button[aria-label*=\"Stop\"], button[aria-label*=\"Dừng\"]');",
@@ -3657,6 +3706,7 @@ class GeminiPlatformView(
         )
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             try {
+                webView.evaluateJavascript("window.__dntZipDownloadStarted = true;", null)
                 GeminiBackgroundWorker.handleBlobOrHttpDownload(
                     context = context.applicationContext,
                     webView = webView,
@@ -4260,7 +4310,8 @@ object GeminiBackgroundWorker {
     private var activeChatUrl: String = ""
 
     private fun normalizeChatUrl(raw: String): String {
-        return raw.trim().substringBefore('?').substringBefore('#').trimEnd('/').lowercase()
+        val s = raw.trim().substringBefore('?').substringBefore('#').trimEnd('/').lowercase()
+        return s.replace(Regex("://gemini\\.google\\.com/u/\\d+/"), "://gemini.google.com/")
     }
 
     @Synchronized
@@ -4891,6 +4942,54 @@ object GeminiBackgroundWorker {
     }
 
     private const val NOTIF_ID_ZIP_DOWNLOAD = 88886
+    private const val KEY_DOWNLOADED_ZIPS = "dnt_gemini_downloaded_zips_v1"
+    private val downloadedZipsLock = Any()
+
+    fun recordDownloadedZip(context: Context, fileName: String, key: String = "") {
+        val f = fileName.trim().lowercase(java.util.Locale.ROOT)
+        val k = key.trim().lowercase(java.util.Locale.ROOT)
+        if (f.isEmpty() && k.isEmpty()) return
+        synchronized(downloadedZipsLock) {
+            try {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val arr = JSONArray(prefs.getString(KEY_DOWNLOADED_ZIPS, "[]") ?: "[]")
+                val list = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "").trim().lowercase(java.util.Locale.ROOT)
+                    if (v.isNotEmpty() && v !in list) list.add(v)
+                }
+                if (f.isNotEmpty() && f !in list) list.add(f)
+                if (k.isNotEmpty() && k !in list) list.add(k)
+                val out = JSONArray()
+                for (v in list.takeLast(120)) out.put(v)
+                prefs.edit().putString(KEY_DOWNLOADED_ZIPS, out.toString()).apply()
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun isZipAlreadyDownloaded(context: Context, fileName: String, key: String = ""): Boolean {
+        val cleanName = sanitizeFileName(fileName)
+        if (cleanName.isNotEmpty() && cleanName.lowercase(java.util.Locale.ROOT).endsWith(".zip")) {
+            try {
+                val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val existing = File(dlDir, cleanName)
+                if (existing.exists() && existing.length() > 100L) return true
+            } catch (_: Exception) {}
+        }
+        val f = cleanName.lowercase(java.util.Locale.ROOT)
+        val k = key.trim().lowercase(java.util.Locale.ROOT)
+        synchronized(downloadedZipsLock) {
+            try {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val arr = JSONArray(prefs.getString(KEY_DOWNLOADED_ZIPS, "[]") ?: "[]")
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "").trim().lowercase(java.util.Locale.ROOT)
+                    if (v.isNotEmpty() && (v == f || (k.isNotEmpty() && v == k))) return true
+                }
+            } catch (_: Exception) {}
+        }
+        return false
+    }
 
     private fun formatZipSize(bytes: Long): String {
         return if (bytes >= 1024L * 1024L) {
@@ -4923,6 +5022,7 @@ object GeminiBackgroundWorker {
     ) {
         try {
             if (success) {
+                recordDownloadedZip(context, fileName, "")
                 val sizeLabel = formatZipSize(totalBytes)
                 BuildMonitorService.postBuildAlertNotification(
                     context = context,
@@ -5011,6 +5111,15 @@ object GeminiBackgroundWorker {
             try {
                 recordClickedZipHint(name)
             } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun isZipAlreadyDownloaded(fileName: String, key: String): Boolean {
+            return try {
+                GeminiBackgroundWorker.isZipAlreadyDownloaded(context, fileName, key)
+            } catch (_: Exception) {
+                true
+            }
         }
 
         @JavascriptInterface
