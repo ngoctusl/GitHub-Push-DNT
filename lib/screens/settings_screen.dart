@@ -753,16 +753,20 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                           Builder(
                             builder: (_) {
                               final allRepoNames = <String>{
+                                ...widget.monitor.configuredGeminiRepos,
                                 ...widget.monitor.watchedRepos,
                                 ...widget.repos.map((r) => r.fullName),
                               }.toList()
-                                ..sort((a, b) => widget.monitor
-                                    .displayNameFor(a)
-                                    .toLowerCase()
-                                    .compareTo(widget.monitor.displayNameFor(b).toLowerCase()));
-                              final enabledCount = allRepoNames
-                                  .where((r) => w.isRepoAutoMonitorEnabled(r))
-                                  .length;
+                                ..sort((a, b) {
+                                  final aHas = (widget.monitor.geminiChatUrlFor(a) ?? '').isNotEmpty ? 0 : 1;
+                                  final bHas = (widget.monitor.geminiChatUrlFor(b) ?? '').isNotEmpty ? 0 : 1;
+                                  if (aHas != bHas) return aHas.compareTo(bHas);
+                                  return widget.monitor
+                                      .displayNameFor(a)
+                                      .toLowerCase()
+                                      .compareTo(widget.monitor.displayNameFor(b).toLowerCase());
+                                });
+                              final enabledCount = w.enabledAutoMonitorCount;
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [

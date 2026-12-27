@@ -132,6 +132,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   bool get fullAutoModeActive => enabled && mode == 'auto' && geminiContinuousZipWatch;
 
   static const int maxAutoMonitorRepos = 5;
+  bool _repoAutoMonitorLoaded = false;
 
   int get enabledAutoMonitorCount =>
       _repoAutoMonitor.values.where((v) => v == true).length;
@@ -168,6 +169,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
   void updateRepos(List<GitHubRepo> repos) {
     _repos = List<GitHubRepo>.from(repos);
+    if (!_repoAutoMonitorLoaded) return;
     if (_enforceMaxCapInMemory()) {
       storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
       syncGeminiContinuousWatchToNative();
@@ -186,6 +188,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
     cancelOldBuildMaxPercent = await storage.getCancelOldBuildMaxPercent();
     geminiContinuousZipWatch = await storage.getGeminiContinuousZipWatch();
     _repoAutoMonitor = await storage.getRepoGeminiAutoDownloadMap();
+    _repoAutoMonitorLoaded = true;
     if (_enforceMaxCapInMemory()) {
       await storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
     }
@@ -318,10 +321,11 @@ class ZipAutoWatcherService extends ChangeNotifier {
         return false;
       }
     }
+    _repoAutoMonitorLoaded = true;
     _repoAutoMonitor[repoFullName] = enabled;
+    notifyListeners();
     await storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
     await syncGeminiContinuousWatchToNative();
-    notifyListeners();
     return true;
   }
 
@@ -340,9 +344,10 @@ class ZipAutoWatcherService extends ChangeNotifier {
         _repoAutoMonitor[fullName] = false;
       }
     }
+    _repoAutoMonitorLoaded = true;
+    notifyListeners();
     await storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
     await syncGeminiContinuousWatchToNative();
-    notifyListeners();
   }
 
   Future<void> syncGeminiContinuousWatchToNative() async {
