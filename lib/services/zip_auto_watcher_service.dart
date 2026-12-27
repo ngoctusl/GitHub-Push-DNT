@@ -131,8 +131,50 @@ class ZipAutoWatcherService extends ChangeNotifier {
   int? get maxWatchedZipBytes => maxZipSizeMb <= 0 ? null : maxZipSizeMb * 1024 * 1024;
   bool get fullAutoModeActive => enabled && mode == 'auto' && geminiContinuousZipWatch;
 
+  static const int maxAutoMonitorRepos = 5;
+
+  Set<String> _allKnownRepoNames([Iterable<String>? extra]) {
+    return <String>{
+      ..._repos.map((r) => r.fullName),
+      ...monitor.configuredGeminiRepos,
+      ..._repoAutoMonitor.keys,
+      if (extra != null) ...extra,
+    };
+  }
+
+  bool _enforceMaxCapInMemory([Iterable<String>? extra]) {
+    final ordered = <String>[
+      ...monitor.configuredGeminiRepos,
+      ..._repos.map((r) => r.fullName).where((n) => !monitor.configuredGeminiRepos.contains(n)),
+      if (extra != null) ...extra,
+    ].toSet().toList();
+    int kept = 0;
+    bool changed = false;
+    for (final name in ordered) {
+      final cur = _repoAutoMonitor[name] ?? true;
+      if (cur) {
+        if (kept < maxAutoMonitorRepos) {
+          if (!_repoAutoMonitor.containsKey(name)) {
+            _repoAutoMonitor[name] = true;
+            changed = true;
+          }
+          kept++;
+        } else {
+          _repoAutoMonitor[name] = false;
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
   void updateRepos(List<GitHubRepo> repos) {
     _repos = List<GitHubRepo>.from(repos);
+    if (_enforceMaxCapInMemory()) {
+      storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
+      syncGeminiContinuousWatchToNative();
+      notifyListeners();
+    }
   }
 
   Future<void> init() async {
@@ -146,6 +188,9 @@ class ZipAutoWatcherService extends ChangeNotifier {
     cancelOldBuildMaxPercent = await storage.getCancelOldBuildMaxPercent();
     geminiContinuousZipWatch = await storage.getGeminiContinuousZipWatch();
     _repoAutoMonitor = await storage.getRepoGeminiAutoDownloadMap();
+    if (_enforceMaxCapInMemory()) {
+      await storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
+    }
     await syncGeminiContinuousWatchToNative();
     repoRules = await storage.getZipRepoRules();
     final savedFolder = await storage.getWatchFolder();
@@ -262,16 +307,39 @@ class ZipAutoWatcherService extends ChangeNotifier {
     return _repoAutoMonitor[repoFullName] ?? true;
   }
 
-  Future<void> setRepoAutoMonitor(String repoFullName, bool enabled) async {
+  Future<bool> setRepoAutoMonitor(
+    String repoFullName,
+    bool enabled, {
+    Iterable<String>? knownRepos,
+  }) async {
+    if (enabled && !isRepoAutoMonitorEnabled(repoFullName)) {
+      final all = _allKnownRepoNames(knownRepos);
+      final activeCount = all.where((r) => isRepoAutoMonitorEnabled(r)).length;
+      if (activeCount >= maxAutoMonitorRepos) {
+        return false;
+      }
+    }
     _repoAutoMonitor[repoFullName] = enabled;
     await storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
     await syncGeminiContinuousWatchToNative();
     notifyListeners();
+    return true;
   }
 
   Future<void> setAllReposAutoMonitor(Iterable<String> repoFullNames, bool enabled) async {
-    for (final fullName in repoFullNames) {
-      _repoAutoMonitor[fullName] = enabled;
+    final list = repoFullNames.toList();
+    int kept = 0;
+    for (final fullName in list) {
+      if (enabled) {
+        if (kept < maxAutoMonitorRepos) {
+          _repoAutoMonitor[fullName] = true;
+          kept++;
+        } else {
+          _repoAutoMonitor[fullName] = false;
+        }
+      } else {
+        _repoAutoMonitor[fullName] = false;
+      }
     }
     await storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
     await syncGeminiContinuousWatchToNative();
@@ -281,13 +349,11 @@ class ZipAutoWatcherService extends ChangeNotifier {
   Future<void> syncGeminiContinuousWatchToNative() async {
     final restrict = _repoAutoMonitor.values.any((v) => v == false);
     final allowedUrls = <String>[];
-    if (restrict) {
-      for (final repo in monitor.configuredGeminiRepos) {
-        if (isRepoAutoMonitorEnabled(repo)) {
-          final u = monitor.geminiChatUrlFor(repo);
-          if (u != null && u.trim().isNotEmpty) {
-            allowedUrls.add(u.trim());
-          }
+    for (final repo in monitor.configuredGeminiRepos) {
+      if (isRepoAutoMonitorEnabled(repo)) {
+        final u = monitor.geminiChatUrlFor(repo);
+        if (u != null && u.trim().isNotEmpty) {
+          allowedUrls.add(u.trim());
         }
       }
     }

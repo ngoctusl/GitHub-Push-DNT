@@ -388,7 +388,16 @@ class _BuildsScreenState extends State<BuildsScreen> {
     await widget.monitor.setRepoGeminiChatUrl(repoFullName, (result['url'] ?? '').toString());
     await widget.monitor.setRepoKeepReleases(repoFullName, (result['keepReleases'] as int?) ?? 3);
     await widget.monitor.setRepoPruneArtifacts(repoFullName, result['pruneArtifacts'] == true);
-    await widget.zipWatcher.setRepoAutoMonitor(repoFullName, result['autoMonitorFiles'] != false);
+    final wantMonitor = result['autoMonitorFiles'] != false;
+    final monitorSaved = await widget.zipWatcher.setRepoAutoMonitor(repoFullName, wantMonitor);
+    if (!monitorSaved && wantMonitor && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          duration: Duration(seconds: 2),
+          content: Text('Đã đủ 5/5 tab dự án tự tải ZIP — hãy tắt bớt 1 dự án trước.'),
+        ),
+      );
+    }
     if (!mounted) return;
     final shown = widget.monitor.displayNameFor(repoFullName);
     final keepNow = widget.monitor.keepReleasesFor(repoFullName);

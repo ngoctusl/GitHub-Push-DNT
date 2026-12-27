@@ -508,16 +508,18 @@ class _GeminiScreenState extends State<GeminiScreen> {
                   onTap: () async {
                     if (matchedRepo != null && widget.zipWatcher.fullAutoModeActive) {
                       final nextRepo = !repoEnabled;
-                      await widget.zipWatcher.setRepoAutoMonitor(matchedRepo, nextRepo);
+                      final saved = await widget.zipWatcher.setRepoAutoMonitor(matchedRepo, nextRepo);
                       if (mounted) {
                         final name = widget.monitor.displayNameFor(matchedRepo);
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             duration: const Duration(seconds: 2),
                             content: Text(
-                              nextRepo
-                                  ? 'Đã bật tự tải & đẩy ZIP cho $name'
-                                  : 'Đã tắt tự tải & đẩy ZIP cho $name',
+                              !saved
+                                  ? 'Đã đủ 5/5 tab dự án tự tải ZIP — hãy tắt bớt 1 dự án trước.'
+                                  : (nextRepo
+                                      ? 'Đã bật tự tải & đẩy ZIP cho $name'
+                                      : 'Đã tắt tự tải & đẩy ZIP cho $name'),
                             ),
                           ),
                         );
@@ -872,11 +874,29 @@ class _GeminiScreenState extends State<GeminiScreen> {
                                   final url = widget.monitor.geminiChatUrlFor(repoFull) ?? '';
                                   final active =
                                       matchedRepo == repoFull || (_selectedRepo == repoFull && matchedRepo == null);
+                                  final hasAutoTab = widget.zipWatcher.geminiContinuousZipWatch &&
+                                      widget.zipWatcher.isRepoAutoMonitorEnabled(repoFull);
                                   return ChoiceChip(
                                     selected: active,
                                     visualDensity: VisualDensity.compact,
                                     padding: const EdgeInsets.symmetric(horizontal: 6),
-                                    label: Text(name, style: const TextStyle(fontSize: 11.5)),
+                                    label: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (hasAutoTab) ...[
+                                          Container(
+                                            width: 6,
+                                            height: 6,
+                                            decoration: const BoxDecoration(
+                                              color: Color(0xFF22C55E),
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                        ],
+                                        Text(name, style: const TextStyle(fontSize: 11.5)),
+                                      ],
+                                    ),
                                     onSelected: (_) {
                                       setState(() {
                                         _selectedRepo = repoFull;

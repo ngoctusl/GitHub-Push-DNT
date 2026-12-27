@@ -772,7 +772,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                                       const SizedBox(width: 6),
                                       Expanded(
                                         child: Text(
-                                          'Dự án theo dõi & tải file riêng lẻ ($enabledCount/${allRepoNames.length})',
+                                          'Dự án tự tải ZIP riêng lẻ ($enabledCount/${ZipAutoWatcherService.maxAutoMonitorRepos} tab tối đa)',
                                           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
                                         ),
                                       ),
@@ -796,7 +796,12 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                           ),
                                           onPressed: () => w.setAllReposAutoMonitor(allRepoNames, true),
-                                          child: const Text('Chọn tất cả', style: TextStyle(fontSize: 11.5)),
+                                          child: Text(
+                                            allRepoNames.length > ZipAutoWatcherService.maxAutoMonitorRepos
+                                                ? 'Chọn ${ZipAutoWatcherService.maxAutoMonitorRepos} đầu'
+                                                : 'Chọn tất cả',
+                                            style: const TextStyle(fontSize: 11.5),
+                                          ),
                                         ),
                                         TextButton(
                                           style: TextButton.styleFrom(
@@ -819,7 +824,23 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                                               style: const TextStyle(fontSize: 11.5),
                                             ),
                                             selected: w.isRepoAutoMonitorEnabled(fullName),
-                                            onSelected: (sel) => w.setRepoAutoMonitor(fullName, sel),
+                                            onSelected: (sel) async {
+                                              final ok = await w.setRepoAutoMonitor(
+                                                fullName,
+                                                sel,
+                                                knownRepos: allRepoNames,
+                                              );
+                                              if (!ok && context.mounted) {
+                                                ScaffoldMessenger.of(context).showSnackBar(
+                                                  const SnackBar(
+                                                    duration: Duration(seconds: 2),
+                                                    content: Text(
+                                                      'Chỉ bật tối đa ${ZipAutoWatcherService.maxAutoMonitorRepos} dự án tự tải ZIP cùng lúc — hãy tắt bớt 1 dự án trước.',
+                                                    ),
+                                                  ),
+                                                );
+                                              }
+                                            },
                                             visualDensity: VisualDensity.compact,
                                           ),
                                       ],
