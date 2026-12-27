@@ -3027,7 +3027,7 @@ class GeminiWebActivity : Activity() {
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        settings.userAgentString = CHROME_MOBILE_UA
+        settings.userAgentString = GeminiBackgroundWorker.resolveNativeChromeUa(this)
 
         val cookieMgr = CookieManager.getInstance()
         cookieMgr.setAcceptCookie(true)
@@ -3598,7 +3598,7 @@ class GeminiPlatformView(
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        settings.userAgentString = CHROME_MOBILE_UA
+        settings.userAgentString = GeminiBackgroundWorker.resolveNativeChromeUa(context)
 
         val cookieMgr = CookieManager.getInstance()
         cookieMgr.setAcceptCookie(true)
@@ -3813,21 +3813,9 @@ class GeminiPlatformView(
             for (k in toRemove) destroyTab(k)
 
             if (enabled) {
-                // Stagger creation of dedicated project tabs (1.2s apart) so Gemini never sees a burst of loads
-                var staggerIdx = 0
-                for (rawUrl in allowedUrls.take(MAX_PROJECT_TABS)) {
-                    val u = rawUrl.trim()
-                    val k = tabKeyFor(u)
-                    if (k != HOME_KEY && !tabs.containsKey(k)) {
-                        val delay = staggerIdx * 1200L
-                        staggerIdx++
-                        mainHandler.postDelayed({
-                            if (activeInstance === this@GeminiPlatformView && continuousZipWatchEnabled && !tabs.containsKey(k)) {
-                                createTab(k, u, makeVisible = false)
-                            }
-                        }, delay)
-                    }
-                }
+                // Chrome-style Lazy-Load: never preload 5 background tabs on startup (prevents Google /sorry CAPTCHA burst).
+                // Project tabs are created on demand when tapped by the user or when a build error triggers sendErrorPrompt(),
+                // and stay alive in RAM (up to MAX_PROJECT_TABS = 5) for instant switching & passive ZIP auto-download.
                 startContinuousZipWatch()
             } else {
                 stopContinuousZipWatch()
@@ -3840,6 +3828,13 @@ class GeminiPlatformView(
         }
     }
 
+    private fun isAnyTabOnCaptcha(): Boolean {
+        return tabs.values.any { t ->
+            val u = (t.webView.url ?: "").lowercase(java.util.Locale.ROOT)
+            u.contains("google.com/sorry") || u.contains("/sorry/index")
+        }
+    }
+
     private fun startContinuousZipWatch() {
         if (!continuousZipWatchEnabled) return
         if (continuousWatchRunnable != null) return
@@ -3847,6 +3842,12 @@ class GeminiPlatformView(
             override fun run() {
                 if (activeInstance !== this@GeminiPlatformView || !continuousZipWatchEnabled) {
                     stopContinuousZipWatch()
+                    return
+                }
+                if (isAnyTabOnCaptcha()) {
+                    if (continuousWatchRunnable != null) {
+                        mainHandler.postDelayed(this, 4000L)
+                    }
                     return
                 }
                 val now = System.currentTimeMillis()
@@ -3967,6 +3968,13 @@ class GeminiPlatformView(
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("GitHub Push Error", prompt))
             } catch (_: Exception) {}
+
+            if (isAnyTabOnCaptcha()) {
+                GeminiBackgroundWorker.clearPromptDedupForRetry(target, prompt)
+                GeminiBackgroundWorker.scheduleOutboxRetry(context.applicationContext, "Đang chờ xác minh CAPTCHA trên Gemini")
+                Toast.makeText(context, "Đang có CAPTCHA trên Gemini • Sẽ tự gửi lỗi sau khi xác minh", Toast.LENGTH_LONG).show()
+                return@post
+            }
 
             // Route directly into this project's dedicated tab without disturbing whatever tab the user is currently viewing!
             val key = tabKeyFor(target)
@@ -4484,6 +4492,20 @@ import java.util.zip.ZipFile
 object GeminiBackgroundWorker {
     private const val CHROME_MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    fun resolveNativeChromeUa(context: Context): String {
+        return try {
+            val raw = WebSettings.getDefaultUserAgent(context) ?: ""
+            val cleaned = raw
+                .replace("; wv)", ")")
+                .replace(Regex("\\s*Version/\\d+\\.\\d+\\s*"), " ")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+            if (cleaned.contains("Chrome/")) cleaned else CHROME_MOBILE_UA
+        } catch (_: Exception) {
+            CHROME_MOBILE_UA
+        }
+    }
     private const val PREFS_NAME = "dnt_gemini_bg_autofix_prefs"
     private const val MAX_ATTEMPTS = 3
     private const val ATTEMPTS_WINDOW_MS = 15 * 60_000L
@@ -4992,7 +5014,7 @@ object GeminiBackgroundWorker {
                         requestMethod = "GET"
                         connectTimeout = 20_000
                         readTimeout = 60_000
-                        setRequestProperty("User-Agent", userAgent ?: CHROME_MOBILE_UA)
+                        setRequestProperty("User-Agent", userAgent ?: resolveNativeChromeUa(context))
                         setRequestProperty("Accept", "*/*")
                         setRequestProperty("Referer", "https://gemini.google.com/")
                         val cookies = try { CookieManager.getInstance().getCookie(currentUrl) } catch (_: Exception) { null }
@@ -5600,7 +5622,7 @@ object GeminiBackgroundWorker {
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            settings.userAgentString = CHROME_MOBILE_UA
+            settings.userAgentString = resolveNativeChromeUa(appCtx)
 
             val cookieMgr = CookieManager.getInstance()
             cookieMgr.setAcceptCookie(true)

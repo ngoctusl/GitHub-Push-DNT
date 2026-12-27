@@ -290,7 +290,7 @@ class _GeminiScreenState extends State<GeminiScreen> {
     final allRepoNames = <String>{
       ...widget.monitor.configuredGeminiRepos,
       ...widget.monitor.watchedRepos,
-      ...widget.repos.map((r) => r.fullName),
+      ...widget.zipWatcher.repos.map((r) => r.fullName),
     }.toList()
       ..sort((a, b) {
         final aHasUrl = (widget.monitor.geminiChatUrlFor(a) ?? '').isNotEmpty ? 0 : 1;

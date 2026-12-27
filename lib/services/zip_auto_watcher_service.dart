@@ -114,6 +114,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   Timer? _debounceScanTimer;
   StreamSubscription<FileSystemEvent>? _dirSub;
   List<GitHubRepo> _repos = <GitHubRepo>[];
+  List<GitHubRepo> get repos => List.unmodifiable(_repos);
   DateTime? _lastEmptyRepoFetchAt;
   DateTime? _lastPermCheckAt;
   Set<String> _processed = <String>{};
