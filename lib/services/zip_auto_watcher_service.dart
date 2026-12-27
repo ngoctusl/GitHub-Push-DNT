@@ -133,14 +133,8 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
   static const int maxAutoMonitorRepos = 5;
 
-  Set<String> _allKnownRepoNames([Iterable<String>? extra]) {
-    return <String>{
-      ..._repos.map((r) => r.fullName),
-      ...monitor.configuredGeminiRepos,
-      ..._repoAutoMonitor.keys,
-      if (extra != null) ...extra,
-    };
-  }
+  int get enabledAutoMonitorCount =>
+      _repoAutoMonitor.values.where((v) => v == true).length;
 
   bool _enforceMaxCapInMemory([Iterable<String>? extra]) {
     final ordered = <String>[
@@ -148,21 +142,25 @@ class ZipAutoWatcherService extends ChangeNotifier {
       ..._repos.map((r) => r.fullName).where((n) => !monitor.configuredGeminiRepos.contains(n)),
       if (extra != null) ...extra,
     ].toSet().toList();
-    int kept = 0;
     bool changed = false;
-    for (final name in ordered) {
-      final cur = _repoAutoMonitor[name] ?? true;
-      if (cur) {
-        if (kept < maxAutoMonitorRepos) {
-          if (!_repoAutoMonitor.containsKey(name)) {
-            _repoAutoMonitor[name] = true;
-            changed = true;
-          }
-          kept++;
-        } else {
-          _repoAutoMonitor[name] = false;
-          changed = true;
-        }
+    // First-time seed ONLY when the user has never configured per-project toggles yet
+    if (_repoAutoMonitor.isEmpty && ordered.isNotEmpty) {
+      for (int i = 0; i < ordered.length; i++) {
+        _repoAutoMonitor[ordered[i]] = i < maxAutoMonitorRepos;
+      }
+      return true;
+    }
+    // Enforce cap strictly across saved `true` entries (preferring configured Gemini repos first)
+    final trueKeys = <String>[
+      ...monitor.configuredGeminiRepos.where((k) => _repoAutoMonitor[k] == true),
+      ..._repoAutoMonitor.entries
+          .where((e) => e.value == true && !monitor.configuredGeminiRepos.contains(e.key))
+          .map((e) => e.key),
+    ];
+    if (trueKeys.length > maxAutoMonitorRepos) {
+      for (int i = maxAutoMonitorRepos; i < trueKeys.length; i++) {
+        _repoAutoMonitor[trueKeys[i]] = false;
+        changed = true;
       }
     }
     return changed;
@@ -304,7 +302,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   }
 
   bool isRepoAutoMonitorEnabled(String repoFullName) {
-    return _repoAutoMonitor[repoFullName] ?? true;
+    return _repoAutoMonitor[repoFullName] == true;
   }
 
   Future<bool> setRepoAutoMonitor(
@@ -313,8 +311,9 @@ class ZipAutoWatcherService extends ChangeNotifier {
     Iterable<String>? knownRepos,
   }) async {
     if (enabled && !isRepoAutoMonitorEnabled(repoFullName)) {
-      final all = _allKnownRepoNames(knownRepos);
-      final activeCount = all.where((r) => isRepoAutoMonitorEnabled(r)).length;
+      final activeCount = _repoAutoMonitor.entries
+          .where((e) => e.value == true && e.key != repoFullName)
+          .length;
       if (activeCount >= maxAutoMonitorRepos) {
         return false;
       }
@@ -327,16 +326,16 @@ class ZipAutoWatcherService extends ChangeNotifier {
   }
 
   Future<void> setAllReposAutoMonitor(Iterable<String> repoFullNames, bool enabled) async {
+    // Clear all previous entries first so stale keys can never hold hidden slots
+    for (final k in _repoAutoMonitor.keys.toList()) {
+      _repoAutoMonitor[k] = false;
+    }
     final list = repoFullNames.toList();
     int kept = 0;
     for (final fullName in list) {
-      if (enabled) {
-        if (kept < maxAutoMonitorRepos) {
-          _repoAutoMonitor[fullName] = true;
-          kept++;
-        } else {
-          _repoAutoMonitor[fullName] = false;
-        }
+      if (enabled && kept < maxAutoMonitorRepos) {
+        _repoAutoMonitor[fullName] = true;
+        kept++;
       } else {
         _repoAutoMonitor[fullName] = false;
       }

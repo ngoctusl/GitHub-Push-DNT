@@ -286,6 +286,113 @@ class _GeminiScreenState extends State<GeminiScreen> {
     );
   }
 
+  Future<void> _showSelectAutoMonitorSheet() async {
+    final allRepoNames = <String>{
+      ...widget.monitor.configuredGeminiRepos,
+      ...widget.monitor.watchedRepos,
+      ...widget.repos.map((r) => r.fullName),
+    }.toList()
+      ..sort((a, b) {
+        final aHasUrl = (widget.monitor.geminiChatUrlFor(a) ?? '').isNotEmpty ? 0 : 1;
+        final bHasUrl = (widget.monitor.geminiChatUrlFor(b) ?? '').isNotEmpty ? 0 : 1;
+        if (aHasUrl != bHasUrl) return aHasUrl.compareTo(bHasUrl);
+        return widget.monitor
+            .displayNameFor(a)
+            .toLowerCase()
+            .compareTo(widget.monitor.displayNameFor(b).toLowerCase());
+      });
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        return AnimatedBuilder(
+          animation: widget.zipWatcher,
+          builder: (ctx, _) {
+            final w = widget.zipWatcher;
+            final count = w.enabledAutoMonitorCount;
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.checklist_rounded, size: 20, color: Color(0xFF22C55E)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Chọn dự án theo dõi tự tải ZIP ($count/${ZipAutoWatcherService.maxAutoMonitorRepos} tab)',
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => w.setAllReposAutoMonitor(allRepoNames, false),
+                          child: const Text('Tắt hết', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                    const Text(
+                      'Mỗi dự án được bật sẽ có 1 tab Gemini riêng giữ sẵn (tối đa 5 dự án cùng lúc).',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.of(ctx).size.height * 0.55,
+                      ),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: allRepoNames.length,
+                        itemBuilder: (_, idx) {
+                          final fullName = allRepoNames[idx];
+                          final name = widget.monitor.displayNameFor(fullName);
+                          final hasUrl = (widget.monitor.geminiChatUrlFor(fullName) ?? '').isNotEmpty;
+                          final isOn = w.isRepoAutoMonitorEnabled(fullName);
+                          return SwitchListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                            subtitle: Text(
+                              hasUrl ? 'Đã gắn link chat Gemini' : 'Chưa gắn link chat Gemini',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: hasUrl ? const Color(0xFF22C55E) : Colors.grey,
+                              ),
+                            ),
+                            value: isOn,
+                            onChanged: (val) async {
+                              final ok = await w.setRepoAutoMonitor(
+                                fullName,
+                                val,
+                                knownRepos: allRepoNames,
+                              );
+                              if (!ok && mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    duration: Duration(seconds: 2),
+                                    content: Text('Đã đủ 5/5 dự án — hãy tắt bớt 1 dự án trước.'),
+                                  ),
+                                );
+                              }
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Future<void> _showAttachProjectSheet() async {
     await _syncCurrentUrl();
     if (!mounted) return;
@@ -856,17 +963,34 @@ class _GeminiScreenState extends State<GeminiScreen> {
                                 separatorBuilder: (_, __) => const SizedBox(width: 6),
                                 itemBuilder: (context, index) {
                                   if (index == 0) {
-                                    return ActionChip(
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                                      label: const Text('Trang chủ', style: TextStyle(fontSize: 11.5)),
-                                      onPressed: () {
-                                        setState(() {
-                                          _selectedRepo = '';
-                                          _currentUrl = 'https://gemini.google.com/app';
-                                        });
-                                        widget.nativeBridge.loadGeminiTabUrl('https://gemini.google.com/app');
-                                      },
+                                    final activeTabs = widget.zipWatcher.enabledAutoMonitorCount;
+                                    return Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        ActionChip(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                                          avatar: const Icon(Icons.tune_rounded, size: 14),
+                                          label: Text(
+                                            'Theo dõi ($activeTabs/${ZipAutoWatcherService.maxAutoMonitorRepos})',
+                                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                                          ),
+                                          onPressed: _showSelectAutoMonitorSheet,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        ActionChip(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                                          label: const Text('Trang chủ', style: TextStyle(fontSize: 11.5)),
+                                          onPressed: () {
+                                            setState(() {
+                                              _selectedRepo = '';
+                                              _currentUrl = 'https://gemini.google.com/app';
+                                            });
+                                            widget.nativeBridge.loadGeminiTabUrl('https://gemini.google.com/app');
+                                          },
+                                        ),
+                                      ],
                                     );
                                   }
                                   final repoFull = configuredRepos[index - 1];
