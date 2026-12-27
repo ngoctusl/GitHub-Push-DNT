@@ -3320,7 +3320,8 @@ class GeminiPlatformView(
             "  try {",
             "    if (!location.href || location.href.toLowerCase().indexOf('gemini.google.com') < 0) return;",
             "    if (window.__dntErrZipTimer) return;",
-            "    if (!window.__dntDownloadHooked) {",
+            "    if (!window.__dntDownloadHookedV2) {",
+            "      window.__dntDownloadHookedV2 = true;",
             "      window.__dntDownloadHooked = true;",
             "      function dntSendBlobUrl(url, name){",
             "        try {",
@@ -3342,14 +3343,40 @@ class GeminiPlatformView(
             "      var dntOrigAnchorClick = HTMLAnchorElement.prototype.click;",
             "      HTMLAnchorElement.prototype.click = function(){",
             "        try {",
-            "          var h = this.href || '';",
-            "          var dl = this.getAttribute('download') || '';",
+            "          var h = (this.getAttribute('href') || this.href || '').trim();",
+            "          var dl = (this.getAttribute('download') || '').trim();",
             "          if (h.indexOf('blob:') === 0) {",
+            "            window.__dntZipDownloadStarted = true;",
             "            dntSendBlobUrl(h, dl || 'gemini_fix.zip');",
+            "            return;",
+            "          }",
+            "          var hl = h.toLowerCase();",
+            "          var isFileUrl = (hl.indexOf('http://') === 0 || hl.indexOf('https://') === 0) && (!!dl || hl.indexOf('usercontent.google.com') >= 0 || hl.indexOf('googleapis.com') >= 0 || hl.indexOf('download') >= 0 || hl.indexOf('.zip') >= 0 || hl.indexOf('export') >= 0);",
+            "          if (isFileUrl && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "            window.__dntZipDownloadStarted = true;",
+            "            window.DntZipBlobBridge.saveHttpUrl(h, dl);",
             "            return;",
             "          }",
             "        } catch(e){}",
             "        return dntOrigAnchorClick.apply(this, arguments);",
+            "      };",
+            "      var dntOrigOpen = window.open;",
+            "      window.open = function(u){",
+            "        try {",
+            "          var s = String(u || '').trim();",
+            "          var sl = s.toLowerCase();",
+            "          if (sl.indexOf('blob:') === 0) {",
+            "            window.__dntZipDownloadStarted = true;",
+            "            dntSendBlobUrl(s, 'gemini_fix.zip');",
+            "            return null;",
+            "          }",
+            "          if ((sl.indexOf('http://') === 0 || sl.indexOf('https://') === 0) && sl.indexOf('gemini.google.com/app') < 0 && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
+            "            window.__dntZipDownloadStarted = true;",
+            "            window.DntZipBlobBridge.saveHttpUrl(s, '');",
+            "            return null;",
+            "          }",
+            "        } catch(e){}",
+            "        return dntOrigOpen.apply(this, arguments);",
             "      };",
             "    }",
             "    function qDeep(root, sel) {",
@@ -3452,6 +3479,10 @@ class GeminiPlatformView(
             "    var urlKey = location.href.split('#')[0];",
             "    var items = collectZipLinks();",
             "    if (!window.__dntContSeen || window.__dntContUrl !== urlKey) {",
+            "      if (items.length === 0) {",
+            "        var hasChat = !!document.querySelector('user-query, model-response, .conversation-container, message-content');",
+            "        if (!hasChat) return;",
+            "      }",
             "      window.__dntContUrl = urlKey;",
             "      window.__dntContSeen = {};",
             "      window.__dntContPending = {};",
@@ -3496,8 +3527,9 @@ class GeminiPlatformView(
             "        window.__dntContSeen[k] = true;",
             "        window.DntZipBlobBridge.saveHttpUrl(href, '');",
             "      } else {",
+            "        window.__dntZipDownloadStarted = false;",
             "        dispatchReal(target);",
-            "        if (tries >= 2 || window.__dntZipDownloadStarted) {",
+            "        if (tries >= 3 || window.__dntZipDownloadStarted) {",
             "          window.__dntContSeen[k] = true;",
             "          window.__dntZipDownloadStarted = false;",
             "        }",
@@ -3609,6 +3641,9 @@ class GeminiPlatformView(
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 reportUrl(url)
+                if (continuousZipWatchEnabled && (url ?: "").lowercase().contains("gemini.google.com")) {
+                    startContinuousZipWatch()
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -3720,6 +3755,9 @@ class GeminiPlatformView(
 
         webView.loadUrl(initialUrl)
         reportUrl(initialUrl)
+        if (continuousZipWatchEnabled) {
+            startContinuousZipWatch()
+        }
     }
 
     fun loadUrl(url: String) {

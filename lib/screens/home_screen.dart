@@ -134,11 +134,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     // Run permissions, GitHub sync, ZIP watcher, and updater asynchronously in background
     _nativeBridge.requestNotificationPermission();
-    _zipWatcher.init();
     _updater.init();
     if (_api.hasToken) {
-      _monitor.init();
+      _monitor.init().then((_) => _zipWatcher.init());
       _loadUserAndRepos();
+    } else {
+      _zipWatcher.init();
     }
   }
 
