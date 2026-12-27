@@ -3546,15 +3546,19 @@ class GeminiPlatformView(
                     return
                 }
                 try {
-                    var allowThisUrl = true
-                    if (continuousRestrictUrls) {
-                        val curNorm = normalizeChatUrl(webView.url)
-                        allowThisUrl = curNorm.isNotEmpty() && continuousAllowedUrls.any { normalizeChatUrl(it) == curNorm }
-                    }
-                    if (allowThisUrl) {
-                        webView.onResume()
-                        webView.resumeTimers()
-                        webView.evaluateJavascript(contJs, null)
+                    // Never interfere while Auto-Fix is loading a chat, typing/clicking Send, or polling its own ZIP
+                    val autoFixBusy = awaitingLoadToSend || !activePromptConfirmed || zipKeepAliveRunnable != null
+                    if (!autoFixBusy) {
+                        var allowThisUrl = true
+                        if (continuousRestrictUrls) {
+                            val curNorm = normalizeChatUrl(webView.url)
+                            allowThisUrl = curNorm.isNotEmpty() && continuousAllowedUrls.any { normalizeChatUrl(it) == curNorm }
+                        }
+                        if (allowThisUrl) {
+                            webView.onResume()
+                            webView.resumeTimers()
+                            webView.evaluateJavascript(contJs, null)
+                        }
                     }
                 } catch (_: Exception) {}
                 if (continuousWatchRunnable != null) {
@@ -3814,8 +3818,16 @@ class GeminiPlatformView(
             sendWatchdogRunnable = wd
             mainHandler.postDelayed(wd, 45_000L)
 
+            try {
+                webView.onResume()
+                webView.resumeTimers()
+            } catch (_: Exception) {}
+            startZipKeepAlive()
+
             val cur = (webView.url ?: "").trim()
-            if (cur == target || (cur.isNotEmpty() && target.isNotEmpty() && cur.startsWith(target))) {
+            val curNorm = normalizeChatUrl(cur)
+            val targetNorm = normalizeChatUrl(target)
+            if (curNorm.isNotEmpty() && targetNorm.isNotEmpty() && (curNorm == targetNorm || curNorm.startsWith(targetNorm))) {
                 injectPromptSend(prompt, autoDownloadZip)
             } else {
                 pendingPrompt = prompt
@@ -5289,22 +5301,28 @@ object GeminiBackgroundWorker {
         isRunning = true
 
         ioExecutor.execute {
-            val prompt = buildFailedRunPrompt(
-                token = token,
-                repoFullName = repoFullName,
-                runId = runId,
-                runNumber = runNumber,
-                headBranch = headBranch,
-                headSha = headSha,
-                commitMessage = commitMessage
-            )
-            sendPromptHeadless(
-                context = context,
-                chatUrl = chatUrl,
-                prompt = prompt,
-                autoDownloadZip = true,
-                onFinished = onAllDone
-            )
+            try {
+                val prompt = buildFailedRunPrompt(
+                    token = token,
+                    repoFullName = repoFullName,
+                    runId = runId,
+                    runNumber = runNumber,
+                    headBranch = headBranch,
+                    headSha = headSha,
+                    commitMessage = commitMessage
+                )
+                sendPromptHeadless(
+                    context = context,
+                    chatUrl = chatUrl,
+                    prompt = prompt,
+                    autoDownloadZip = true,
+                    onFinished = onAllDone
+                )
+            } catch (_: Exception) {
+                isRunning = false
+                activeChatUrl = ""
+                try { onAllDone?.invoke() } catch (_: Exception) {}
+            }
         }
         return true
     }
@@ -5321,11 +5339,13 @@ object GeminiBackgroundWorker {
         val appCtx = context.applicationContext
         val normTarget = normalizeChatUrl(chatUrl)
         if (chatUrl.isBlank() || prompt.isBlank()) {
+            if (activeChatUrl.isEmpty()) isRunning = false
             onFinished?.invoke()
             return
         }
         enqueuePendingErrorPrompt(appCtx, chatUrl, prompt, autoDownloadZip)
         if (!isNetworkOnline(appCtx)) {
+            if (activeChatUrl.isEmpty()) isRunning = false
             clearPromptDedupForRetry(chatUrl, prompt)
             scheduleOutboxRetry(appCtx, "Đang mất mạng")
             return
@@ -5334,6 +5354,7 @@ object GeminiBackgroundWorker {
             return
         }
         if (!fromOutboxRetry && !shouldAllowPromptSend(chatUrl, prompt)) {
+            if (activeChatUrl.isEmpty()) isRunning = false
             if (!isRunning) onFinished?.invoke()
             return
         }
