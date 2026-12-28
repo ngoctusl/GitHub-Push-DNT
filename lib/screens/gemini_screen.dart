@@ -26,6 +26,7 @@ class _GeminiScreenState extends State<GeminiScreen> {
   String _currentUrl = 'https://gemini.google.com/app';
   Timer? _urlSyncTimer;
   bool _toolbarExpanded = false;
+  String _watchStatus = '';
 
   @override
   void initState() {
@@ -35,6 +36,13 @@ class _GeminiScreenState extends State<GeminiScreen> {
       final trimmed = url.trim();
       if (trimmed.isNotEmpty && trimmed != _currentUrl) {
         setState(() => _currentUrl = trimmed);
+      }
+    };
+    widget.nativeBridge.onGeminiWatchStatus = (status) {
+      if (!mounted) return;
+      final trimmed = status.trim();
+      if (trimmed.isNotEmpty && trimmed != _watchStatus) {
+        setState(() => _watchStatus = trimmed);
       }
     };
     _syncCurrentUrl();
@@ -47,6 +55,7 @@ class _GeminiScreenState extends State<GeminiScreen> {
   void dispose() {
     _urlSyncTimer?.cancel();
     widget.nativeBridge.onGeminiUrlChanged = null;
+    widget.nativeBridge.onGeminiWatchStatus = null;
     super.dispose();
   }
 
@@ -1039,6 +1048,18 @@ class _GeminiScreenState extends State<GeminiScreen> {
                       ),
                     ),
             ),
+            if (_watchStatus.isNotEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                color: const Color(0xFF0F172A),
+                child: Text(
+                  _watchStatus,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
+                ),
+              ),
             const Expanded(
               child: AndroidView(
                 viewType: 'com.dnt.github_push_dnt/gemini_webview',

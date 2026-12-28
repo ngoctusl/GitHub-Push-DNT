@@ -7,6 +7,7 @@ class NativeBridgeService {
   void Function(String tab)? onOpenTab;
   void Function(String reason)? onNativeBackgroundTick;
   void Function(String url)? onGeminiUrlChanged;
+  void Function(String status)? onGeminiWatchStatus;
 
   NativeBridgeService() {
     _channel.setMethodCallHandler((call) async {
@@ -22,6 +23,11 @@ class NativeBridgeService {
         final url = call.arguments?.toString() ?? '';
         if (url.isNotEmpty) {
           onGeminiUrlChanged?.call(url);
+        }
+      } else if (call.method == 'geminiWatchStatus') {
+        final st = call.arguments?.toString() ?? '';
+        if (st.isNotEmpty) {
+          onGeminiWatchStatus?.call(st);
         }
       }
       return null;
