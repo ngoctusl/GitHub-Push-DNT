@@ -1281,6 +1281,11 @@ class BuildMonitorService : Service() {
             try {
                 onNativeBackgroundTick?.invoke("heartbeat")
             } catch (_: Exception) {}
+            try {
+                if (GeminiPlatformView.continuousZipWatchEnabled && !MainActivity.isAppInForeground) {
+                    GeminiPlatformView.activeInstance?.keepAllWebViewsResumed()
+                }
+            } catch (_: Exception) {}
             heartbeatHandler.postDelayed(this, 15_000L)
         }
     }
@@ -1905,6 +1910,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         detachBgOverlayKeepAlive()
+        try { GeminiPlatformView.activeInstance?.kickContinuousZipWatch() } catch (_: Exception) {}
         activeInstance = this
         isAppInForeground = true
         try { BuildMonitorService.ensureChannels(this) } catch (_: Exception) {}
@@ -3431,6 +3437,7 @@ class GeminiPlatformView(
         var activePromptUrl: String = "",
         var activePromptText: String = "",
         var activePromptConfirmed: Boolean = true,
+        var lastLoadAtMs: Long = System.currentTimeMillis(),
         var sendWatchdogRunnable: Runnable? = null,
         var autoFixDeadlineMs: Long = 0L
     ) {
@@ -3451,6 +3458,9 @@ class GeminiPlatformView(
     private var lastReportedUrl: String = ""
     private var zipKeepAliveRunnable: Runnable? = null
     private var continuousWatchRunnable: Runnable? = null
+    private var lastStaleRefreshAtMs: Long = 0L
+    private val staleRefreshIntervalMs: Long = 10L * 60L * 1000L
+    private val staleRefreshMinGapMs: Long = 90L * 1000L
 
     private fun reportUrl(url: String?) {
         val u = (url ?: "").trim()
@@ -3774,6 +3784,7 @@ class GeminiPlatformView(
 
             override fun onPageFinished(view: WebView?, pageUrl: String?) {
                 super.onPageFinished(view, pageUrl)
+                tab.lastLoadAtMs = System.currentTimeMillis()
                 if (visibleTabKey == tab.key) reportUrl(pageUrl)
                 try { CookieManager.getInstance().flush() } catch (_: Exception) {}
                 val u = (pageUrl ?: "").lowercase()
@@ -3826,6 +3837,27 @@ class GeminiPlatformView(
                     GeminiBackgroundWorker.clearPromptDedupForRetry(u, p)
                     GeminiBackgroundWorker.scheduleOutboxRetry(context.applicationContext, "Mất mạng khi tải Gemini")
                 }
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                val deadKey = tab.key
+                val deadUrl = tab.initialUrl
+                val wasVisible = (visibleTabKey == deadKey)
+                mainHandler.post {
+                    try {
+                        destroyTab(deadKey)
+                        if (activeInstance === this@GeminiPlatformView && !isAnyTabOnCaptcha()) {
+                            val delayMs = if (wasVisible) 500L else 2500L
+                            mainHandler.postDelayed({
+                                if (activeInstance === this@GeminiPlatformView && !tabs.containsKey(deadKey) && !isAnyTabOnCaptcha()) {
+                                    createTab(deadKey, deadUrl, makeVisible = wasVisible)
+                                    startContinuousZipWatch()
+                                }
+                            }, delayMs)
+                        }
+                    } catch (_: Exception) {}
+                }
+                return true
             }
         }
 
@@ -4032,6 +4064,21 @@ class GeminiPlatformView(
                             tab.webView.onResume()
                             tab.webView.resumeTimers()
                             val isVis = (tab.key == visibleTabKey)
+                            // Gentle stale-tab refresh: if a watched project tab has been idle >= 10 min
+                            // (Gemini Web stops pushing live updates after sitting idle in background), reload
+                            // at most 1 tab every 90s when online and not on CAPTCHA.
+                            val tabAgeMs = now - tab.lastLoadAtMs
+                            if (tab.key != HOME_KEY &&
+                                !MainActivity.isAppInForeground &&
+                                tabAgeMs >= staleRefreshIntervalMs &&
+                                (now - lastStaleRefreshAtMs) >= staleRefreshMinGapMs &&
+                                GeminiBackgroundWorker.isNetworkOnline(context.applicationContext)
+                            ) {
+                                lastStaleRefreshAtMs = now
+                                tab.lastLoadAtMs = now
+                                tab.webView.reload()
+                                continue
+                            }
                             tab.webView.evaluateJavascript(contWatchJs) { rawRes ->
                                 if (isVis && !rawRes.isNullOrBlank() && rawRes != "null") {
                                     try {
@@ -4125,6 +4172,15 @@ class GeminiPlatformView(
                     t.webView.resumeTimers()
                 } catch (_: Exception) {}
             }
+        }
+    }
+
+    fun kickContinuousZipWatch() {
+        if (!continuousZipWatchEnabled) return
+        mainHandler.post {
+            keepAllWebViewsResumed()
+            stopContinuousZipWatch()
+            startContinuousZipWatch()
         }
     }
 
