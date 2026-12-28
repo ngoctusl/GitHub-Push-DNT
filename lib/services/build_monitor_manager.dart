@@ -172,6 +172,51 @@ class BuildMonitorManager extends ChangeNotifier {
   }
   ReleaseInfo? latestReleaseFor(String repoFullName) => _latestReleaseByRepo[repoFullName];
 
+  static List<int> _parseSemverParts(String raw) {
+    final m = RegExp(r'(\d+(?:\.\d+)+)').firstMatch(raw);
+    if (m == null) return const <int>[];
+    return m.group(1)!.split('.').map((p) => int.tryParse(p) ?? 0).toList();
+  }
+
+  static int _compareSemver(String a, String b) {
+    final pa = _parseSemverParts(a);
+    final pb = _parseSemverParts(b);
+    final len = pa.length > pb.length ? pa.length : pb.length;
+    for (int i = 0; i < len; i++) {
+      final va = i < pa.length ? pa[i] : 0;
+      final vb = i < pb.length ? pb[i] : 0;
+      if (va != vb) return va.compareTo(vb);
+    }
+    return 0;
+  }
+
+  /// Highest known version for a repo (from latest/active build run or latest Release).
+  String currentVersionFor(String repoFullName) {
+    final candidates = <String>[];
+    final runs = _runsByRepo[repoFullName];
+    if (runs != null && runs.isNotEmpty) {
+      final latestRun = runs.first;
+      final resolved = _resolvedVersionByRunId[latestRun.id];
+      if (resolved != null && resolved.trim().isNotEmpty) {
+        candidates.add(resolved.trim());
+      }
+      final hint = _extractVersionHint(latestRun.commitMessage);
+      if (hint != null && hint.trim().isNotEmpty) {
+        candidates.add(hint.trim());
+      }
+    }
+    final rel = _latestReleaseByRepo[repoFullName];
+    if (rel != null && rel.tagName.trim().isNotEmpty) {
+      candidates.add(rel.tagName.trim());
+    }
+    String best = '';
+    for (final c in candidates) {
+      if (_parseSemverParts(c).isEmpty) continue;
+      if (best.isEmpty || _compareSemver(c, best) > 0) best = c;
+    }
+    return best;
+  }
+
   /// Returns user-defined custom display name for a repo, or its GitHub repo name if unset.
   String displayNameFor(String repoFullName) {
     final custom = _displayNames[repoFullName]?.trim();

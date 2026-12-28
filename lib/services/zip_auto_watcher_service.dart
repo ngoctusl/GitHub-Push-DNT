@@ -351,7 +351,36 @@ class ZipAutoWatcherService extends ChangeNotifier {
     await syncGeminiContinuousWatchToNative();
   }
 
+  String _lastSyncedVersionsSig = '';
+  bool _monitorVersionListenerBound = false;
+
+  void _onMonitorVersionChanged() {
+    if (!_repoAutoMonitorLoaded) return;
+    final sig = _buildProjectVersionsMap().entries.map((e) => '${e.key}=${e.value}').join('|');
+    if (sig != _lastSyncedVersionsSig) {
+      syncGeminiContinuousWatchToNative();
+    }
+  }
+
+  Map<String, String> _buildProjectVersionsMap() {
+    final versions = <String, String>{};
+    for (final repo in monitor.configuredGeminiRepos) {
+      final u = monitor.geminiChatUrlFor(repo);
+      if (u != null && u.trim().isNotEmpty) {
+        final ver = monitor.currentVersionFor(repo);
+        if (ver.isNotEmpty) {
+          versions[u.trim()] = ver;
+        }
+      }
+    }
+    return versions;
+  }
+
   Future<void> syncGeminiContinuousWatchToNative() async {
+    if (!_monitorVersionListenerBound) {
+      _monitorVersionListenerBound = true;
+      monitor.addListener(_onMonitorVersionChanged);
+    }
     final restrict = _repoAutoMonitor.values.any((v) => v == false);
     final allowedUrls = <String>[];
     for (final repo in monitor.configuredGeminiRepos) {
@@ -362,10 +391,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
         }
       }
     }
+    final versions = _buildProjectVersionsMap();
+    _lastSyncedVersionsSig = versions.entries.map((e) => '${e.key}=${e.value}').join('|');
     await nativeBridge.setGeminiContinuousZipWatch(
       geminiContinuousZipWatch,
       allowedUrls: allowedUrls,
       restrictToAllowedUrls: restrict,
+      projectVersions: versions,
     );
   }
 

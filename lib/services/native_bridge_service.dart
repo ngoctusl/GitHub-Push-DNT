@@ -265,12 +265,14 @@ class NativeBridgeService {
     bool enabled, {
     List<String> allowedUrls = const <String>[],
     bool restrictToAllowedUrls = false,
+    Map<String, String> projectVersions = const <String, String>{},
   }) async {
     try {
       await _channel.invokeMethod<bool>('geminiSetContinuousZipWatch', {
         'enabled': enabled,
         'allowedUrls': allowedUrls,
         'restrictToAllowedUrls': restrictToAllowedUrls,
+        'projectVersions': projectVersions,
       });
     } catch (_) {}
   }
