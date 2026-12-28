@@ -3960,9 +3960,27 @@ class GeminiPlatformView(
             for (k in toRemove) destroyTab(k)
 
             if (enabled) {
-                // Chrome-style Lazy-Load: never preload 5 background tabs on startup (prevents Google /sorry CAPTCHA burst).
-                // Project tabs are created on demand when tapped by the user or when a build error triggers sendErrorPrompt(),
-                // and stay alive in RAM (up to MAX_PROJECT_TABS = 5) for instant switching & passive ZIP auto-download.
+                // Automatically open each selected project tab (up to MAX_PROJECT_TABS = 5) in the background
+                // with gentle 8s spacing (3s, 11s, 19s, 27s, 35s) + real native UA + CAPTCHA brake so it works
+                // completely hands-free without user tapping any tab and without triggering Google /sorry bursts.
+                var staggerIdx = 0
+                for (rawUrl in allowedUrls.take(MAX_PROJECT_TABS)) {
+                    val u = rawUrl.trim()
+                    val k = tabKeyFor(u)
+                    if (k != HOME_KEY && !tabs.containsKey(k)) {
+                        val delay = 3000L + (staggerIdx * 8000L)
+                        staggerIdx++
+                        mainHandler.postDelayed({
+                            if (activeInstance === this@GeminiPlatformView &&
+                                continuousZipWatchEnabled &&
+                                !isAnyTabOnCaptcha() &&
+                                !tabs.containsKey(k)
+                            ) {
+                                createTab(k, u, makeVisible = false)
+                            }
+                        }, delay)
+                    }
+                }
                 startContinuousZipWatch()
             } else {
                 stopContinuousZipWatch()

@@ -1,6 +1,6 @@
 class AppVersion {
-  static const String version = '1.0.148';
-  static const int buildNumber = 149;
+  static const String version = '1.0.149';
+  static const int buildNumber = 150;
   static const String displayName = 'GitHub Push - DNT';
   static const String defaultUpdateRepo = 'ngoctusl/GitHub-Push-DNT';
 
