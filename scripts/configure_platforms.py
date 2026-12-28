@@ -5655,17 +5655,10 @@ object GeminiBackgroundWorker {
         try {
             if (success) {
                 recordDownloadedZip(context, fileName, "")
-                val sizeLabel = formatZipSize(totalBytes)
-                BuildMonitorService.postBuildAlertNotification(
-                    context = context,
-                    id = NOTIF_ID_ZIP_DOWNLOAD,
-                    title = "Đã tải xong file ZIP",
-                    body = "$fileName ($sizeLabel) • Đã lưu vào Download/",
-                    status = "success",
-                    openTab = "projects",
-                    progress = -1,
-                    silentUpdate = false
-                )
+                try {
+                    val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                    mgr?.cancel(NOTIF_ID_ZIP_DOWNLOAD)
+                } catch (_: Exception) {}
             } else {
                 BuildMonitorService.postBuildAlertNotification(
                     context = context,
@@ -5800,11 +5793,11 @@ object GeminiBackgroundWorker {
         fun onStepStatus(stepText: String) {
             try {
                 if (stepText.isBlank()) return
-                val isAutoZip = stepText.startsWith("Tự động tải")
+                if (stepText.startsWith("Tự động tải")) return
                 BuildMonitorService.postBuildAlertNotification(
                     context = context,
-                    id = if (isAutoZip) NOTIF_ID_ZIP_DOWNLOAD else BuildMonitorService.NOTIF_ID_SERVICE,
-                    title = if (isAutoZip) "Tự động tải ZIP từ Gemini" else "Gemini đang tự sửa lỗi nền",
+                    id = BuildMonitorService.NOTIF_ID_SERVICE,
+                    title = "Gemini đang tự sửa lỗi nền",
                     body = stepText,
                     status = "building",
                     openTab = "gemini",
