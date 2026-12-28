@@ -3458,9 +3458,8 @@ class GeminiPlatformView(
     private var lastReportedUrl: String = ""
     private var zipKeepAliveRunnable: Runnable? = null
     private var continuousWatchRunnable: Runnable? = null
-    private var lastStaleRefreshAtMs: Long = 0L
-    private val staleRefreshIntervalMs: Long = 10L * 60L * 1000L
-    private val staleRefreshMinGapMs: Long = 90L * 1000L
+    private var wasOfflineForTabs: Boolean = false
+    private var lastReconnectReloadAtMs: Long = 0L
 
     private fun reportUrl(url: String?) {
         val u = (url ?: "").trim()
@@ -4048,6 +4047,18 @@ class GeminiPlatformView(
                     return
                 }
                 val now = System.currentTimeMillis()
+                val online = GeminiBackgroundWorker.isNetworkOnline(context.applicationContext)
+                if (!online) {
+                    wasOfflineForTabs = true
+                    if (continuousWatchRunnable != null) {
+                        mainHandler.postDelayed(this, 4000L)
+                    }
+                    return
+                }
+                if (wasOfflineForTabs) {
+                    wasOfflineForTabs = false
+                    reloadWatchedTabsAfterReconnect()
+                }
                 val allowedKeys = continuousAllowedUrls.map { tabKeyFor(it) }.toSet()
                 for (tab in tabs.values.toList()) {
                     try {
@@ -4064,21 +4075,6 @@ class GeminiPlatformView(
                             tab.webView.onResume()
                             tab.webView.resumeTimers()
                             val isVis = (tab.key == visibleTabKey)
-                            // Gentle stale-tab refresh: if a watched project tab has been idle >= 10 min
-                            // (Gemini Web stops pushing live updates after sitting idle in background), reload
-                            // at most 1 tab every 90s when online and not on CAPTCHA.
-                            val tabAgeMs = now - tab.lastLoadAtMs
-                            if (tab.key != HOME_KEY &&
-                                !MainActivity.isAppInForeground &&
-                                tabAgeMs >= staleRefreshIntervalMs &&
-                                (now - lastStaleRefreshAtMs) >= staleRefreshMinGapMs &&
-                                GeminiBackgroundWorker.isNetworkOnline(context.applicationContext)
-                            ) {
-                                lastStaleRefreshAtMs = now
-                                tab.lastLoadAtMs = now
-                                tab.webView.reload()
-                                continue
-                            }
                             tab.webView.evaluateJavascript(contWatchJs) { rawRes ->
                                 if (isVis && !rawRes.isNullOrBlank() && rawRes != "null") {
                                     try {
@@ -4172,6 +4168,35 @@ class GeminiPlatformView(
                     t.webView.resumeTimers()
                 } catch (_: Exception) {}
             }
+        }
+    }
+
+    private fun reloadWatchedTabsAfterReconnect() {
+        val now = System.currentTimeMillis()
+        if ((now - lastReconnectReloadAtMs) < 30_000L) return
+        lastReconnectReloadAtMs = now
+        val allowedKeys = continuousAllowedUrls.map { tabKeyFor(it) }.toSet()
+        var staggerIdx = 0
+        for (tab in tabs.values.toList()) {
+            if (tab.key == HOME_KEY) continue
+            if (tab.key !in allowedKeys) continue
+            if (tab.isAutoFixBusy(now)) continue
+            val delay = 2000L + (staggerIdx * 8000L)
+            staggerIdx++
+            val k = tab.key
+            mainHandler.postDelayed({
+                if (activeInstance === this@GeminiPlatformView &&
+                    continuousZipWatchEnabled &&
+                    !isAnyTabOnCaptcha() &&
+                    GeminiBackgroundWorker.isNetworkOnline(context.applicationContext)
+                ) {
+                    val t = tabs[k]
+                    if (t != null && !t.isAutoFixBusy(System.currentTimeMillis())) {
+                        t.lastLoadAtMs = System.currentTimeMillis()
+                        t.webView.reload()
+                    }
+                }
+            }, delay)
         }
     }
 
