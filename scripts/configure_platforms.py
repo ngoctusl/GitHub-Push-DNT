@@ -3461,6 +3461,7 @@ class GeminiPlatformView(
     private var lastReportedUrl: String = ""
     private var zipKeepAliveRunnable: Runnable? = null
     private var continuousWatchRunnable: Runnable? = null
+    private var lastRoundRobinRefreshAtMs: Long = System.currentTimeMillis()
 
     private fun reportUrl(url: String?) {
         val u = (url ?: "").trim()
@@ -3723,7 +3724,7 @@ class GeminiPlatformView(
         "    window.__dntCpPending = window.__dntCpPending || {};",
         "    var ticks = (window.__dntCpPending[marker] || 0) + 1;",
         "    window.__dntCpPending[marker] = ticks;",
-        "    if (isGen && ticks < 3) return 'Gemini đang trả lời... chờ tải ' + latest.name;",
+        "    if (isGen && ticks < 2) return 'Gemini đang trả lời... chờ tải ' + latest.name;",
         "    var shouldDl = false;",
         "    try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.shouldDownloadZipForUrl) shouldDl = !!window.DntZipBlobBridge.shouldDownloadZipForUrl(urlKey, latest.name); } catch(e){}",
         "    if (!shouldDl) {",
@@ -3899,9 +3900,6 @@ class GeminiPlatformView(
                 context = context.applicationContext,
                 onSaved = {
                     tab.autoFixDeadlineMs = 0L
-                    mainHandler.post {
-                        Toast.makeText(context, "Đã tải tệp ZIP từ Gemini vào Download/", Toast.LENGTH_LONG).show()
-                    }
                 },
                 onSent = {
                     tab.activePromptConfirmed = true
@@ -4140,6 +4138,7 @@ class GeminiPlatformView(
                         }
                     } catch (_: Exception) {}
                 }
+                maybeRoundRobinRefreshOneTab(now, allowedKeys)
                 if (continuousWatchRunnable != null) {
                     mainHandler.postDelayed(this, 3000L)
                 }
@@ -4244,6 +4243,56 @@ class GeminiPlatformView(
             tab.webView.loadUrl(tab.initialUrl)
         } else {
             tab.webView.reload()
+        }
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isInteractive ?: true
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun maybeRoundRobinRefreshOneTab(now: Long, allowedKeys: Set<String>) {
+        if (isAnyTabOnCaptcha()) return
+        val screenOn = isScreenInteractive()
+        val globalIntervalMs = if (screenOn) 45_000L else 300_000L
+        val minTabAgeMs = if (screenOn) 60_000L else 600_000L
+        if ((now - lastRoundRobinRefreshAtMs) < globalIntervalMs) return
+
+        val candidate = tabs.values
+            .filter { tab ->
+                val curNorm = normalizeChatUrl(tab.webView.url ?: tab.initialUrl)
+                val isWatched = when {
+                    tab.key != HOME_KEY && tab.key in allowedKeys -> true
+                    !continuousRestrictUrls && curNorm.contains("gemini.google.com") -> true
+                    else -> curNorm.isNotEmpty() && continuousAllowedUrls.any { normalizeChatUrl(it) == curNorm }
+                }
+                isWatched &&
+                    !tab.isAutoFixBusy(now) &&
+                    tab.webView.progress !in 1..99 &&
+                    (now - tab.lastLoadAtMs) >= minTabAgeMs &&
+                    (now - tab.lastReloadAtMs) >= minTabAgeMs
+            }
+            .minByOrNull { it.lastLoadAtMs }
+            ?: return
+
+        lastRoundRobinRefreshAtMs = now
+        candidate.needsReconnect = false
+        candidate.unresponsiveTicks = 0
+        candidate.lastReloadAtMs = now
+        candidate.lastLoadAtMs = now
+        val rawUrl = (candidate.webView.url ?: "").lowercase()
+        val isErrorUrl = rawUrl.isBlank() ||
+            rawUrl.startsWith("chrome-error://") ||
+            rawUrl.startsWith("about:blank") ||
+            !rawUrl.contains("gemini.google.com")
+        if (isErrorUrl) {
+            candidate.webView.loadUrl(candidate.initialUrl)
+        } else {
+            candidate.webView.reload()
         }
     }
 
@@ -5311,9 +5360,7 @@ object GeminiBackgroundWorker {
         }
         if (!shouldStartDownload(trimmed)) return
 
-        mainHandler.post {
-            Toast.makeText(context, "Đang tải tệp từ Gemini...", Toast.LENGTH_SHORT).show()
-        }
+
 
         downloadExecutor.execute {
             var conn: HttpURLConnection? = null
@@ -5440,11 +5487,7 @@ object GeminiBackgroundWorker {
 
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
                 MainActivity.notifyGeminiZipSaved()
-                val sizeLabel = formatZipSize(totalBytes)
                 notifyZipDownloadResult(context, finalName, totalBytes, true, null)
-                mainHandler.post {
-                    Toast.makeText(context, "Đã tải $finalName ($sizeLabel) vào Download/", Toast.LENGTH_LONG).show()
-                }
                 onSaved?.invoke()
             } catch (e: Exception) {
                 try { partFile?.delete() } catch (_: Exception) {}
