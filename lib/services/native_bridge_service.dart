@@ -353,6 +353,30 @@ class NativeBridgeService {
     }
   }
 
+  Future<bool> hasOverlayPermission() async {
+    try {
+      return (await _channel.invokeMethod<bool>('hasOverlayPermission')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> requestOverlayPermission() async {
+    try {
+      return (await _channel.invokeMethod<bool>('requestOverlayPermission')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openOemOtherPermissions() async {
+    try {
+      return (await _channel.invokeMethod<bool>('openOemOtherPermissions')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> openOemAutostartSettings() async {
     try {
       return (await _channel.invokeMethod<bool>('openOemAutostartSettings')) ?? false;

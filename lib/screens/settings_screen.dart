@@ -49,6 +49,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   bool _permStorage = false;
   bool _permInstall = false;
   bool _permBattery = false;
+  bool _permOverlay = false;
   String _deviceLabel = 'Android';
   String _networkPolicy = 'any';
   String _currentNetType = 'any';
@@ -67,6 +68,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     final storage = await widget.nativeBridge.hasStoragePermission();
     final install = await widget.nativeBridge.hasInstallPermission();
     final battery = await widget.nativeBridge.hasBatteryOptimizationIgnored();
+    final overlay = await widget.nativeBridge.hasOverlayPermission();
     final brand = await widget.nativeBridge.getDeviceBrandLabel();
     final netPolicy = await widget.monitor.storage.getNetworkPolicy();
     final netType = await widget.nativeBridge.getNetworkType();
@@ -76,6 +78,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       _permStorage = storage;
       _permInstall = install;
       _permBattery = battery;
+      _permOverlay = overlay;
       _deviceLabel = brand;
       _networkPolicy = netPolicy;
       _currentNetType = netType;
@@ -1127,6 +1130,15 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     await widget.nativeBridge.requestIgnoreBatteryOptimizations();
                   },
                 ),
+                _permissionRow(
+                  icon: Icons.layers_outlined,
+                  title: 'Hiển thị trên ứng dụng khác (Giữ tab Gemini sống nền)',
+                  subtitle: 'Giữ WebView tự tải ZIP không bị đóng băng khi ẩn app trên HyperOS/Android',
+                  granted: _permOverlay,
+                  onRequest: () async {
+                    await widget.nativeBridge.requestOverlayPermission();
+                  },
+                ),
                 const Divider(height: 16),
                 ListTile(
                   dense: true,
@@ -1147,6 +1159,15 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       visualDensity: VisualDensity.compact,
                     ),
                     child: const Text('Mở cài đặt', style: TextStyle(fontSize: 12)),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () => widget.nativeBridge.openOemOtherPermissions(),
+                    icon: const Icon(Icons.tune_rounded, size: 18),
+                    label: const Text('Quyền khác HyperOS/MIUI (Bật cửa sổ nền & màn khóa)'),
                   ),
                 ),
                 const SizedBox(height: 6),

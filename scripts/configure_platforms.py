@@ -29,6 +29,7 @@ ANDROID_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/re
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
@@ -1729,6 +1730,7 @@ class BuildMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        detachBgOverlayKeepAlive()
         stopNativePollerLoop()
         heartbeatHandler.removeCallbacks(heartbeatRunnable)
         stopDownloadFileObserver()
@@ -1858,8 +1860,52 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var bgOverlayKeepAliveView: android.view.View? = null
+
+    private fun attachBgOverlayKeepAlive() {
+        if (bgOverlayKeepAliveView != null) return
+        if (!GeminiPlatformView.continuousZipWatchEnabled) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) return
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+            val v = android.view.View(applicationContext)
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                android.view.WindowManager.LayoutParams.TYPE_PHONE
+            }
+            val lp = android.view.WindowManager.LayoutParams(
+                1,
+                1,
+                type,
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                android.graphics.PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = android.view.Gravity.TOP or android.view.Gravity.START
+                x = 0
+                y = 0
+            }
+            wm.addView(v, lp)
+            bgOverlayKeepAliveView = v
+            GeminiPlatformView.activeInstance?.keepAllWebViewsResumed()
+        } catch (_: Exception) {}
+    }
+
+    private fun detachBgOverlayKeepAlive() {
+        val v = bgOverlayKeepAliveView ?: return
+        bgOverlayKeepAliveView = null
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+            wm.removeViewImmediate(v)
+        } catch (_: Exception) {}
+    }
+
     override fun onResume() {
         super.onResume()
+        detachBgOverlayKeepAlive()
         activeInstance = this
         isAppInForeground = true
         try { BuildMonitorService.ensureChannels(this) } catch (_: Exception) {}
@@ -1885,6 +1931,7 @@ class MainActivity : FlutterActivity() {
     override fun onPause() {
         isAppInForeground = false
         super.onPause()
+        attachBgOverlayKeepAlive()
     }
 
     private val channelName = "com.dnt.github_push_dnt/native"
@@ -2334,6 +2381,57 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.success(true)
                     }
+                }
+                "hasOverlayPermission" -> {
+                    val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        Settings.canDrawOverlays(this)
+                    } else {
+                        true
+                    }
+                    result.success(ok)
+                }
+                "requestOverlayPermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        } catch (_: Exception) {}
+                        result.success(false)
+                    } else {
+                        result.success(true)
+                    }
+                }
+                "openOemOtherPermissions" -> {
+                    var opened = false
+                    try {
+                        val miui = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                            setClassName(
+                                "com.miui.securitycenter",
+                                "com.miui.permcenter.permissions.PermissionsEditorActivity"
+                            )
+                            putExtra("extra_pkgname", packageName)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(miui)
+                        opened = true
+                    } catch (_: Exception) {
+                        try {
+                            val fallback = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(fallback)
+                            opened = true
+                        } catch (_: Exception) {}
+                    }
+                    result.success(opened)
                 }
                 "openOemAutostartSettings" -> {
                     val opened = openOemAutostart()
@@ -3424,7 +3522,12 @@ class GeminiPlatformView(
         "    function isUserPromptArea(el) {",
         "      return !!(el && el.closest && el.closest('rich-textarea, form, input-container, user-query, .user-query-container, code, pre'));",
         "    }",
-        "    function extractZipName(el) {",
+        "    function extractSemver(txt) {",
+        "      var s = String(txt || '');",
+        "      var m = s.match(/\\bv(\\d+\\.\\d+(?:\\.\\d+)+)\\b/i) || s.match(/\\b(\\d+\\.\\d+\\.\\d+)\\b/);",
+        "      return (m && m[1]) ? ('v' + m[1]) : '';",
+        "    }",
+        "    function extractZipNameFromEl(el) {",
         "      if (!el) return '';",
         "      var attrs = [el.getAttribute && el.getAttribute('download'), el.getAttribute && el.getAttribute('aria-label'), el.getAttribute && el.getAttribute('title'), el.getAttribute && el.getAttribute('href'), (el.innerText || el.textContent)];",
         "      for (var i=0; i<attrs.length; i++) {",
@@ -3441,45 +3544,66 @@ class GeminiPlatformView(
         "      }",
         "      return '';",
         "    }",
-        "    function findLatestZipCard() {",
-        "      var candidates = []; var seen = new Set();",
-        "      function pushC(el, nm) {",
-        "        if (!el || seen.has(el)) return;",
-        "        seen.add(el);",
-        "        var z = nm || extractZipName(el);",
-        "        if (z) candidates.push({ el: el, name: z });",
+        "    function resolveCardIdentity(el, cardContainer) {",
+        "      var zName = extractZipNameFromEl(el) || extractZipNameFromEl(cardContainer);",
+        "      if (zName) return zName;",
+        "      var rawTitle = '';",
+        "      var srcEl = cardContainer || el;",
+        "      if (srcEl) {",
+        "        var lines = String(srcEl.innerText || srcEl.textContent || '').split(/\\r?\\n/).map(function(s){ return s.trim(); }).filter(function(s){",
+        "          var sl = s.toLowerCase();",
+        "          return s.length > 1 && sl !== 'file' && sl !== 'tệp' && sl !== 'zip' && sl !== 'download' && sl !== 'tải xuống';",
+        "        });",
+        "        if (lines.length > 0) rawTitle = lines[0].replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);",
         "      }",
-        "      qDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
-        "        if (isUserPromptArea(el)) return;",
-        "        pushC(el, '');",
-        "      });",
+        "      var ver = extractSemver(rawTitle);",
+        "      if (!ver && srcEl && srcEl.closest) {",
+        "        var resp = srcEl.closest('model-response, .response-container, message-content, .conversation-container');",
+        "        if (resp) ver = extractSemver((resp.innerText || resp.textContent || '').slice(0, 1200));",
+        "      }",
+        "      var base = rawTitle || 'gemini_file';",
+        "      if (ver && base.toLowerCase().indexOf(ver.toLowerCase()) < 0) base = base + '-' + ver;",
+        "      return base + '.zip';",
+        "    }",
+        "    function findLatestFileCard() {",
+        "      var candidates = []; var seen = new Set();",
+        "      function pushC(btnEl, containerEl) {",
+        "        if (!btnEl || seen.has(btnEl)) return;",
+        "        seen.add(btnEl);",
+        "        var name = resolveCardIdentity(btnEl, containerEl);",
+        "        candidates.push({ el: btnEl, card: containerEl || btnEl, name: name });",
+        "      }",
         "      qDeep(document, 'span, div, p, small').forEach(function(leaf){",
         "        if (leaf.children && leaf.children.length > 0) return;",
         "        if (isUserPromptArea(leaf)) return;",
         "        var lt = (leaf.textContent || '').trim();",
         "        var ltl = lt.toLowerCase();",
-        "        if (!(ltl.endsWith('.zip') || ltl === 'zip' || /^zip(\\s|[·•\\-]|$)/i.test(ltl))) return;",
-        "        var card = null; var zName = ''; var p = leaf.parentElement;",
-        "        var lm = lt.match(/([A-Za-z0-9._-]+\\.zip)\\b/i);",
-        "        if (lm && lm[1]) zName = lm[1];",
+        "        var isFileLeaf = (ltl === 'file' || ltl === 'tệp' || ltl === 'zip' || ltl.endsWith('.zip') || /^zip(\\s|[·•\\-]|$)/i.test(ltl) || /^tệp(\\s|[·•\\-]|$)/i.test(ltl));",
+        "        if (!isFileLeaf) return;",
+        "        var cardBtn = null; var cardBox = null; var p = leaf.parentElement;",
         "        for (var k=0; k<6 && p; k++, p = p.parentElement) {",
         "          var pt = ((p.innerText || p.textContent) || '').trim();",
         "          if (pt.length > 3 && pt.length <= 320) {",
-        "            if (!zName) { var pm = pt.match(/([A-Za-z0-9._-]+\\.zip)\\b/i); if (pm && pm[1]) zName = pm[1]; }",
         "            var btns = p.querySelectorAll('button, a[href], [role=\"button\"]');",
         "            if (btns && btns.length > 0) {",
+        "              cardBox = p;",
         "              for (var bi=0; bi<btns.length; bi++) {",
         "                var bl = ((btns[bi].getAttribute('aria-label') || '') + ' ' + (btns[bi].getAttribute('title') || '') + ' ' + (btns[bi].textContent || '')).toLowerCase();",
-        "                if (bl.indexOf('tải') >= 0 || bl.indexOf('download') >= 0 || bl.indexOf('save') >= 0) { card = btns[bi]; break; }",
+        "                if (bl.indexOf('tải') >= 0 || bl.indexOf('download') >= 0 || bl.indexOf('save') >= 0) { cardBtn = btns[bi]; break; }",
         "              }",
-        "              if (!card) card = btns[btns.length - 1];",
+        "              if (!cardBtn) cardBtn = btns[btns.length - 1];",
         "              break;",
         "            }",
-        "            if (p.querySelector('svg, mat-icon')) { card = p; break; }",
+        "            if (p.querySelector('svg, mat-icon')) { cardBox = p; cardBtn = p; break; }",
         "          }",
         "        }",
-        "        if (!card && leaf.closest) card = leaf.closest('button, a[href], [role=\"button\"]');",
-        "        if (card) pushC(card, zName);",
+        "        if (!cardBtn && leaf.closest) { cardBtn = leaf.closest('button, a[href], [role=\"button\"]'); cardBox = cardBtn; }",
+        "        if (cardBtn) pushC(cardBtn, cardBox);",
+        "      });",
+        "      qDeep(document, 'a[href], button, [role=\"button\"]').forEach(function(el){",
+        "        if (isUserPromptArea(el)) return;",
+        "        var z = extractZipNameFromEl(el);",
+        "        if (z) { pushC(el, el.parentElement || el); return; }",
         "      });",
         "      return candidates.length > 0 ? candidates[candidates.length - 1] : null;",
         "    }",
@@ -3503,7 +3627,7 @@ class GeminiPlatformView(
         "      try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch(e){}",
         "      try { target.click(); } catch(e){ try { target.dispatchEvent(new MouseEvent('click', opts)); } catch(e2){} }",
         "    }",
-        "    var latest = findLatestZipCard();",
+        "    var latest = findLatestFileCard();",
         "    if (!latest || !latest.name) return;",
         "    var urlKey = location.href.split('#')[0];",
         "    var marker = latest.name.toLowerCase();",
@@ -3526,7 +3650,7 @@ class GeminiPlatformView(
         "    window.__dntCpTries[marker] = tries;",
         "    try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.setLastClickedZipName) window.DntZipBlobBridge.setLastClickedZipName(latest.name); } catch(e){}",
         "    try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.onStepStatus) window.DntZipBlobBridge.onStepStatus('Tự động tải ZIP mới: ' + latest.name); } catch(e){}",
-        "    var target = (tries === 2) ? latest.el : pickBest(latest.el);",
+        "    var target = (tries === 2) ? latest.card : pickBest(latest.el);",
         "    var href = (target && target.getAttribute && target.getAttribute('href') || '').trim();",
         "    if (href && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) && window.DntZipBlobBridge && window.DntZipBlobBridge.saveHttpUrl) {",
         "      try { if (window.DntZipBlobBridge.setTabCheckpoint) window.DntZipBlobBridge.setTabCheckpoint(urlKey, marker); } catch(e){}",
@@ -3908,6 +4032,17 @@ class GeminiPlatformView(
                 showTab(key)
             } else {
                 getOrCreateTab(target, makeVisible = true)
+            }
+        }
+    }
+
+    fun keepAllWebViewsResumed() {
+        mainHandler.post {
+            for (t in tabs.values) {
+                try {
+                    t.webView.onResume()
+                    t.webView.resumeTimers()
+                } catch (_: Exception) {}
             }
         }
     }
