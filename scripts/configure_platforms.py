@@ -1730,7 +1730,6 @@ class BuildMonitorService : Service() {
     }
 
     override fun onDestroy() {
-        detachBgOverlayKeepAlive()
         stopNativePollerLoop()
         heartbeatHandler.removeCallbacks(heartbeatRunnable)
         stopDownloadFileObserver()
@@ -1932,6 +1931,11 @@ class MainActivity : FlutterActivity() {
         isAppInForeground = false
         super.onPause()
         attachBgOverlayKeepAlive()
+    }
+
+    override fun onDestroy() {
+        detachBgOverlayKeepAlive()
+        super.onDestroy()
     }
 
     private val channelName = "com.dnt.github_push_dnt/native"
