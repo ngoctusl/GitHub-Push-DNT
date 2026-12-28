@@ -3439,7 +3439,10 @@ class GeminiPlatformView(
         var activePromptConfirmed: Boolean = true,
         var lastLoadAtMs: Long = System.currentTimeMillis(),
         var sendWatchdogRunnable: Runnable? = null,
-        var autoFixDeadlineMs: Long = 0L
+        var autoFixDeadlineMs: Long = 0L,
+        var needsReconnect: Boolean = false,
+        var lastReloadAtMs: Long = 0L,
+        var unresponsiveTicks: Int = 0
     ) {
         fun isAutoFixBusy(now: Long): Boolean {
             return awaitingLoadToSend || !activePromptConfirmed || autoFixDeadlineMs > now
@@ -3458,8 +3461,6 @@ class GeminiPlatformView(
     private var lastReportedUrl: String = ""
     private var zipKeepAliveRunnable: Runnable? = null
     private var continuousWatchRunnable: Runnable? = null
-    private var wasOfflineForTabs: Boolean = false
-    private var lastReconnectReloadAtMs: Long = 0L
 
     private fun reportUrl(url: String?) {
         val u = (url ?: "").trim()
@@ -3476,6 +3477,32 @@ class GeminiPlatformView(
         "  try {",
         "    if (!location.href || location.href.toLowerCase().indexOf('gemini.google.com') < 0) return 'Không phải trang Gemini';",
         "    if (window.__dntErrZipTimer) return 'Đang chờ tải ZIP từ luồng gửi lỗi';",
+        "    if (typeof navigator !== 'undefined' && navigator.onLine === false) return '__DNT_TAB_BROKEN__:offline';",
+        "    if (document.readyState === 'complete') {",
+        "      var bodyTxt = ((document.body && document.body.innerText) || '').trim();",
+        "      var lowerBody = bodyTxt.toLowerCase();",
+        "      if (lowerBody.length < 2000 && (",
+        "        lowerBody.indexOf('err_internet_disconnected') >= 0 ||",
+        "        lowerBody.indexOf('err_network_changed') >= 0 ||",
+        "        lowerBody.indexOf('err_connection_') >= 0 ||",
+        "        lowerBody.indexOf('err_name_not_resolved') >= 0 ||",
+        "        lowerBody.indexOf('something went wrong') >= 0 ||",
+        "        lowerBody.indexOf('đã xảy ra lỗi') >= 0 ||",
+        "        lowerBody.indexOf('không có kết nối') >= 0",
+        "      )) {",
+        "        return '__DNT_TAB_BROKEN__:error_page';",
+        "      }",
+        "      var hasChatUi = !!document.querySelector('user-query, model-response, message-content, rich-textarea, [contenteditable=\"true\"], textarea');",
+        "      if (!hasChatUi) {",
+        "        window.__dntEmptyDomTicks = (window.__dntEmptyDomTicks || 0) + 1;",
+        "        if (window.__dntEmptyDomTicks >= 4) {",
+        "          window.__dntEmptyDomTicks = 0;",
+        "          return '__DNT_TAB_BROKEN__:empty_dom';",
+        "        }",
+        "      } else {",
+        "        window.__dntEmptyDomTicks = 0;",
+        "      }",
+        "    }",
         "    if (!window.__dntDownloadHookedV2) {",
         "      window.__dntDownloadHookedV2 = true;",
         "      window.__dntDownloadHooked = true;",
@@ -3787,7 +3814,11 @@ class GeminiPlatformView(
                 if (visibleTabKey == tab.key) reportUrl(pageUrl)
                 try { CookieManager.getInstance().flush() } catch (_: Exception) {}
                 val u = (pageUrl ?: "").lowercase()
-                if (u.contains("gemini.google.com")) {
+                if (u.startsWith("chrome-error://") || u == "about:blank") {
+                    tab.needsReconnect = true
+                } else if (u.contains("gemini.google.com")) {
+                    tab.needsReconnect = false
+                    tab.unresponsiveTicks = 0
                     val hintJs = listOf(
                         "(function(){",
                         "  if (window.__dntZipHintHooked) return;",
@@ -3824,6 +3855,9 @@ class GeminiPlatformView(
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    tab.needsReconnect = true
+                }
                 if (request?.isForMainFrame == true && !tab.activePromptConfirmed && tab.activePromptText.isNotEmpty()) {
                     tab.awaitingLoadToSend = false
                     tab.pendingPrompt = ""
@@ -4049,22 +4083,22 @@ class GeminiPlatformView(
                 val now = System.currentTimeMillis()
                 val online = GeminiBackgroundWorker.isNetworkOnline(context.applicationContext)
                 if (!online) {
-                    wasOfflineForTabs = true
                     if (continuousWatchRunnable != null) {
                         mainHandler.postDelayed(this, 4000L)
                     }
                     return
-                }
-                if (wasOfflineForTabs) {
-                    wasOfflineForTabs = false
-                    reloadWatchedTabsAfterReconnect()
                 }
                 val allowedKeys = continuousAllowedUrls.map { tabKeyFor(it) }.toSet()
                 for (tab in tabs.values.toList()) {
                     try {
                         // Never interfere with a tab currently running Auto-Fix
                         if (tab.isAutoFixBusy(now)) continue
-                        val curNorm = normalizeChatUrl(tab.webView.url ?: tab.initialUrl)
+                        val rawUrl = (tab.webView.url ?: tab.initialUrl).trim()
+                        val rawLower = rawUrl.lowercase()
+                        val isErrorUrl = rawLower.isBlank() ||
+                            rawLower.startsWith("chrome-error://") ||
+                            rawLower.startsWith("about:blank")
+                        val curNorm = normalizeChatUrl(if (isErrorUrl) tab.initialUrl else rawUrl)
                         if (!curNorm.contains("gemini.google.com")) continue
                         val allowThisTab = when {
                             tab.key != HOME_KEY && tab.key in allowedKeys -> true
@@ -4072,14 +4106,32 @@ class GeminiPlatformView(
                             else -> curNorm.isNotEmpty() && continuousAllowedUrls.any { normalizeChatUrl(it) == curNorm }
                         }
                         if (allowThisTab) {
+                            if (isErrorUrl || tab.needsReconnect) {
+                                reconnectBrokenTab(tab, if (isErrorUrl) "trang lỗi" else "mất kết nối")
+                                continue
+                            }
+                            if ((now - tab.lastLoadAtMs) >= 20_000L && tab.unresponsiveTicks >= 4) {
+                                reconnectBrokenTab(tab, "tab treo")
+                                continue
+                            }
                             tab.webView.onResume()
                             tab.webView.resumeTimers()
+                            if ((now - tab.lastLoadAtMs) >= 20_000L) {
+                                tab.unresponsiveTicks++
+                            }
                             val isVis = (tab.key == visibleTabKey)
                             tab.webView.evaluateJavascript(contWatchJs) { rawRes ->
-                                if (isVis && !rawRes.isNullOrBlank() && rawRes != "null") {
+                                tab.unresponsiveTicks = 0
+                                if (!rawRes.isNullOrBlank() && rawRes != "null") {
                                     try {
                                         val cleaned = org.json.JSONTokener(rawRes).nextValue()?.toString()?.trim() ?: ""
-                                        if (cleaned.isNotEmpty()) onWatchStatus?.invoke(cleaned)
+                                        if (cleaned.startsWith("__DNT_TAB_BROKEN__:")) {
+                                            val reason = cleaned.substringAfter("__DNT_TAB_BROKEN__:").ifBlank { "lỗi trang" }
+                                            tab.needsReconnect = true
+                                            reconnectBrokenTab(tab, reason)
+                                        } else if (isVis && cleaned.isNotEmpty()) {
+                                            onWatchStatus?.invoke(cleaned)
+                                        }
                                     } catch (_: Exception) {}
                                 }
                             }
@@ -4171,32 +4223,27 @@ class GeminiPlatformView(
         }
     }
 
-    private fun reloadWatchedTabsAfterReconnect() {
+    private fun reconnectBrokenTab(tab: TabState, reason: String) {
         val now = System.currentTimeMillis()
-        if ((now - lastReconnectReloadAtMs) < 30_000L) return
-        lastReconnectReloadAtMs = now
-        val allowedKeys = continuousAllowedUrls.map { tabKeyFor(it) }.toSet()
-        var staggerIdx = 0
-        for (tab in tabs.values.toList()) {
-            if (tab.key == HOME_KEY) continue
-            if (tab.key !in allowedKeys) continue
-            if (tab.isAutoFixBusy(now)) continue
-            val delay = 2000L + (staggerIdx * 8000L)
-            staggerIdx++
-            val k = tab.key
-            mainHandler.postDelayed({
-                if (activeInstance === this@GeminiPlatformView &&
-                    continuousZipWatchEnabled &&
-                    !isAnyTabOnCaptcha() &&
-                    GeminiBackgroundWorker.isNetworkOnline(context.applicationContext)
-                ) {
-                    val t = tabs[k]
-                    if (t != null && !t.isAutoFixBusy(System.currentTimeMillis())) {
-                        t.lastLoadAtMs = System.currentTimeMillis()
-                        t.webView.reload()
-                    }
-                }
-            }, delay)
+        if ((now - tab.lastReloadAtMs) < 60_000L) return
+        if (tab.isAutoFixBusy(now) || isAnyTabOnCaptcha()) return
+        if (!GeminiBackgroundWorker.isNetworkOnline(context.applicationContext)) return
+        tab.needsReconnect = false
+        tab.unresponsiveTicks = 0
+        tab.lastReloadAtMs = now
+        tab.lastLoadAtMs = now
+        val rawUrl = (tab.webView.url ?: "").lowercase()
+        val isErrorUrl = rawUrl.isBlank() ||
+            rawUrl.startsWith("chrome-error://") ||
+            rawUrl.startsWith("about:blank") ||
+            !rawUrl.contains("gemini.google.com")
+        if (tab.key == visibleTabKey) {
+            onWatchStatus?.invoke("Đang kết nối lại tab lỗi ($reason)...")
+        }
+        if (isErrorUrl) {
+            tab.webView.loadUrl(tab.initialUrl)
+        } else {
+            tab.webView.reload()
         }
     }
 
