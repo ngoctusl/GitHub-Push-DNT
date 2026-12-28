@@ -1311,11 +1311,6 @@ class ZipAutoWatcherService extends ChangeNotifier {
           changedCount: changedCount,
         );
 
-        if (!manual && !isRepoAutoMonitorEnabled(matchedRepo.fullName)) {
-          lastScanStatus = 'Bỏ qua $zipName (${monitor.displayNameFor(matchedRepo.fullName)} đang tắt theo dõi tự động).';
-          notifyListeners();
-          return false;
-        }
         if (mode == 'auto' && !manual && safeForAuto) {
           await pushPendingUpdate(pending, isAutoMode: true);
         } else {
