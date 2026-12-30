@@ -16,7 +16,6 @@ permissions:
 env:
   FLUTTER_SUPPRESS_ANALYTICS: "true"
   DART_SUPPRESS_ANALYTICS: "true"
-  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
 
 jobs:
   build:
@@ -47,6 +46,12 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Compute Flutter SDK key for Android Gradle skeleton cache
+        id: flt
+        run: |
+          FVER=$(flutter --version --machine | sha256sum | cut -d' ' -f1)
+          echo "key=$FVER" >> "$GITHUB_OUTPUT"
+
       - name: Cache Pub packages
         uses: actions/cache@v4
         with:
@@ -55,16 +60,33 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pub-
 
+      - name: Cache Flutter-generated Android Gradle skeleton
+        id: android-skeleton
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/gradlew
+            android/gradlew.bat
+            android/gradle
+            android/settings.gradle
+            android/settings.gradle.kts
+            android/build.gradle
+            android/build.gradle.kts
+            android/app/build.gradle
+            android/app/build.gradle.kts
+            android/app/src/main/res/values
+            android/app/src/main/res/values-night
+            android/app/src/main/res/drawable/launch_background.xml
+            android/app/src/main/res/drawable-v21
+          key: ${{ runner.os }}-android-skeleton-v1-${{ steps.flt.outputs.key }}
+
       - name: Set up Gradle (smart cache)
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
 
-      - name: Ensure Python Pillow
-        run: |
-          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --break-system-packages --quiet --no-cache-dir pillow || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil) || true
-
-      - name: Generate Android platform skeleton
+      - name: Ensure Android Gradle skeleton (skipped on cache hit)
+        if: steps.android-skeleton.outputs.cache-hit != 'true'
         run: |
           flutter create . --org com.dnt --project-name github_push_dnt --platforms android --no-pub
           rm -rf test
@@ -72,22 +94,14 @@ jobs:
       - name: Install Flutter dependencies
         run: flutter pub get --offline || flutter pub get
 
-      - name: Configure Android native files, signing & Gradle tuning
-        run: |
-          python3 scripts/configure_platforms.py
-          cat << 'GRADLE_EOF' >> android/gradle.properties
-          org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:+HeapDumpOnOutOfMemoryError
-          org.gradle.parallel=true
-          org.gradle.caching=true
-          org.gradle.configureondemand=true
-          kotlin.incremental=true
-          GRADLE_EOF
+      - name: Configure Android Gradle & signing
+        run: python3 scripts/configure_platforms.py
 
       - name: Build Release APK (arm64-v8a)
         run: |
           for attempt in 1 2 3; do
             echo "=== Build attempt $attempt/3 ==="
-            if flutter build apk --release --target-platform android-arm64 --no-pub; then
+            if flutter build apk --release --target-platform android-arm64 --no-pub --android-skip-build-dependency-validation; then
               exit 0
             fi
             echo "Attempt $attempt failed; waiting 15s before retry..."
