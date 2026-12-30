@@ -1284,6 +1284,7 @@ class BuildMonitorService : Service() {
             try {
                 if (GeminiPlatformView.continuousZipWatchEnabled && !MainActivity.isAppInForeground) {
                     GeminiPlatformView.activeInstance?.keepAllWebViewsResumed()
+                    GeminiPlatformView.activeInstance?.ensureContinuousZipWatchAlive()
                 }
             } catch (_: Exception) {}
             heartbeatHandler.postDelayed(this, 15_000L)
@@ -3579,14 +3580,26 @@ class GeminiPlatformView(
         "      for (var i=0; i<n; i++) { var d = (pa[i]||0) - (pb[i]||0); if (d !== 0) return d; }",
         "      return 0;",
         "    }",
-        "    function extractMaxSemver(txt) {",
+        "    function extractMaxSemver(txt, curVer) {",
         "      var s = String(txt || '');",
-        "      var re = /(?:\\bv|version\\s*|bản\\s*)?(\\d+\\.\\d+\\.\\d+)\\b/gi;",
-        "      var best = ''; var m;",
-        "      while ((m = re.exec(s)) !== null) {",
-        "        var v = m[1];",
-        "        if (!best || cmpSemver(v, best) > 0) best = v;",
+        "      var curMaj = -1;",
+        "      var cm = String(curVer || '').match(/(\\d+)\\.\\d+\\.\\d+/);",
+        "      if (cm) curMaj = parseInt(cm[1], 10);",
+        "      var prefRe = /(?:\\bv|version\\s+|bản\\s+)(\\d+\\.\\d+\\.\\d+)\\b/gi;",
+        "      var bareRe = /\\b(\\d+\\.\\d+\\.\\d+)\\b/g;",
+        "      function pickBest(re) {",
+        "        var sameMaj = ''; var anyBest = ''; var m;",
+        "        while ((m = re.exec(s)) !== null) {",
+        "          var v = m[1];",
+        "          var maj = parseInt(v.split('.')[0], 10);",
+        "          if (curMaj >= 0 && maj === curMaj) {",
+        "            if (!sameMaj || cmpSemver(v, sameMaj) > 0) sameMaj = v;",
+        "          }",
+        "          if (!anyBest || cmpSemver(v, anyBest) > 0) anyBest = v;",
+        "        }",
+        "        return sameMaj || anyBest;",
         "      }",
+        "      var best = pickBest(prefRe) || pickBest(bareRe);",
         "      return best ? ('v' + best) : '';",
         "    }",
         "    function extractZipNameFromEl(el) {",
@@ -3606,6 +3619,17 @@ class GeminiPlatformView(
         "      }",
         "      return '';",
         "    }",
+        "    var urlKey = location.href.split('#')[0];",
+        "    var curVer = '';",
+        "    try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.getProjectVersionForUrl) curVer = String(window.DntZipBlobBridge.getProjectVersionForUrl(urlKey) || ''); } catch(e){}",
+        "    if (!window.__dntScrolledBottomOnce && document.readyState === 'complete') {",
+        "      window.__dntScrolledBottomOnce = true;",
+        "      try {",
+        "        var scrollers = document.querySelectorAll('infinite-scroller, .chat-history, [data-test-id=\"chat-history-container\"], main');",
+        "        for (var si=0; si<scrollers.length; si++) { if (scrollers[si].scrollHeight > scrollers[si].clientHeight) scrollers[si].scrollTop = scrollers[si].scrollHeight; }",
+        "        window.scrollTo(0, document.body ? document.body.scrollHeight : 999999);",
+        "      } catch(e){}",
+        "    }",
         "    function resolveCardIdentity(el, cardContainer) {",
         "      var zName = extractZipNameFromEl(el) || extractZipNameFromEl(cardContainer);",
         "      if (zName) return zName;",
@@ -3618,17 +3642,17 @@ class GeminiPlatformView(
         "        });",
         "        if (lines.length > 0) rawTitle = lines[0].replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);",
         "      }",
-        "      var ver = extractMaxSemver(rawTitle);",
+        "      var ver = extractMaxSemver(rawTitle, curVer);",
         "      if (!ver && srcEl) {",
         "        var resp = srcEl.closest && srcEl.closest('model-response, .response-container, message-content, [data-message-author-role=\"model\"]');",
         "        if (resp) {",
-        "          ver = extractMaxSemver(resp.innerText || resp.textContent || '');",
+        "          ver = extractMaxSemver(resp.innerText || resp.textContent || '', curVer);",
         "        } else {",
         "          var p = srcEl.parentElement;",
         "          for (var k=0; k<8 && p; k++, p = p.parentElement) {",
         "            var pt = String(p.innerText || p.textContent || '');",
         "            if (pt.length > 30 && pt.length <= 6000) {",
-        "              var pv = extractMaxSemver(pt);",
+        "              var pv = extractMaxSemver(pt, curVer);",
         "              if (pv) { ver = pv; break; }",
         "            }",
         "          }",
@@ -3712,11 +3736,14 @@ class GeminiPlatformView(
         "    var found = findLatestFileCard();",
         "    var latest = found.item;",
         "    if (!latest || !latest.name) return 'Đang quét: chưa thấy thẻ file ZIP (0/' + found.count + ')';",
-        "    var urlKey = location.href.split('#')[0];",
-        "    var curVer = '';",
-        "    try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.getProjectVersionForUrl) curVer = String(window.DntZipBlobBridge.getProjectVersionForUrl(urlKey) || ''); } catch(e){}",
         "    var verTag = curVer ? (' (dự án: ' + curVer + ')') : '';",
         "    var marker = latest.name.toLowerCase();",
+        "    if (window.__dntZipDownloadStarted && window.__dntZipDownloadMarker === marker) {",
+        "      window.__dntZipDownloadStarted = false;",
+        "      window.__dntZipDownloadMarker = '';",
+        "      try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.setTabCheckpoint) window.DntZipBlobBridge.setTabCheckpoint(urlKey, marker); } catch(e){}",
+        "      return 'Đã kích hoạt tải: ' + latest.name + verTag;",
+        "    }",
         "    var saved = '';",
         "    try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.getTabCheckpoint) saved = String(window.DntZipBlobBridge.getTabCheckpoint(urlKey) || ''); } catch(e){}",
         "    if (saved && saved === marker) return 'Đã tới mốc: ' + latest.name + verTag;",
@@ -3731,6 +3758,9 @@ class GeminiPlatformView(
         "      try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.setTabCheckpoint) window.DntZipBlobBridge.setTabCheckpoint(urlKey, marker); } catch(e){}",
         "      return 'Bỏ qua (không mới hơn): ' + latest.name + verTag;",
         "    }",
+        "    window.__dntCpCooldown = window.__dntCpCooldown || {};",
+        "    var nowMs = Date.now();",
+        "    if ((window.__dntCpCooldown[marker] || 0) > nowMs) return 'Đợi thử lại tải: ' + latest.name + verTag;",
         "    window.__dntCpTries = window.__dntCpTries || {};",
         "    var tries = (window.__dntCpTries[marker] || 0) + 1;",
         "    window.__dntCpTries[marker] = tries;",
@@ -3744,12 +3774,18 @@ class GeminiPlatformView(
         "      return 'Đang tải trực tiếp: ' + latest.name + verTag;",
         "    } else {",
         "      window.__dntZipDownloadStarted = false;",
+        "      window.__dntZipDownloadMarker = marker;",
         "      dispatchReal(target);",
-        "      if (window.__dntZipDownloadStarted || tries >= 4) {",
-        "        try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.setTabCheckpoint) window.DntZipBlobBridge.setTabCheckpoint(urlKey, marker); } catch(e){}",
-        "        var started = window.__dntZipDownloadStarted;",
+        "      if (window.__dntZipDownloadStarted) {",
         "        window.__dntZipDownloadStarted = false;",
-        "        return (started ? 'Đã kích hoạt tải: ' : 'Đã thử bấm (4/4): ') + latest.name + verTag;",
+        "        window.__dntZipDownloadMarker = '';",
+        "        try { if (window.DntZipBlobBridge && window.DntZipBlobBridge.setTabCheckpoint) window.DntZipBlobBridge.setTabCheckpoint(urlKey, marker); } catch(e){}",
+        "        return 'Đã kích hoạt tải: ' + latest.name + verTag;",
+        "      }",
+        "      if (tries >= 4) {",
+        "        window.__dntCpTries[marker] = 0;",
+        "        window.__dntCpCooldown[marker] = nowMs + 25000;",
+        "        return 'Chưa tải được (sẽ thử lại sau 25s): ' + latest.name + verTag;",
         "      }",
         "      return 'Đang bấm tải (#' + tries + '): ' + latest.name + verTag;",
         "    }",
@@ -4293,6 +4329,15 @@ class GeminiPlatformView(
             candidate.webView.loadUrl(candidate.initialUrl)
         } else {
             candidate.webView.reload()
+        }
+    }
+
+    fun ensureContinuousZipWatchAlive() {
+        if (!continuousZipWatchEnabled) return
+        mainHandler.post {
+            if (continuousWatchRunnable == null) {
+                startContinuousZipWatch()
+            }
         }
     }
 
@@ -5550,7 +5595,7 @@ object GeminiBackgroundWorker {
 
     private const val NOTIF_ID_ZIP_DOWNLOAD = 88886
     private const val KEY_DOWNLOADED_ZIPS = "dnt_gemini_downloaded_zips_v2"
-    private const val KEY_TAB_CHECKPOINTS = "dnt_gemini_tab_checkpoints_v2"
+    private const val KEY_TAB_CHECKPOINTS = "dnt_gemini_tab_checkpoints_v3"
     private val downloadedZipsLock = Any()
 
     fun recordDownloadedZip(context: Context, fileName: String, key: String = "") {
@@ -5882,7 +5927,7 @@ object GeminiBackgroundWorker {
                 downloadHttpDirectly(
                     context = context,
                     url = u,
-                    userAgent = CHROME_MOBILE_UA,
+                    userAgent = resolveNativeChromeUa(context),
                     initialDisposition = null,
                     initialMime = null,
                     suggestedName = suggestedName,
