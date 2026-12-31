@@ -163,9 +163,10 @@ object GeminiBackgroundWorker {
         }
     }
 
-    private const val KEY_ERROR_OUTBOX = "dnt_pending_error_outbox_v1"
-    private const val OUTBOX_TTL_MS = 24 * 60 * 60_000L
-    private const val OUTBOX_MAX_ITEMS = 10
+    private const val KEY_ERROR_OUTBOX = "dnt_pending_error_outbox_v2"
+    private const val OUTBOX_TTL_MS = 5 * 60_000L
+    private const val OUTBOX_MAX_ITEMS = 5
+    private const val OUTBOX_MAX_RETRIES = 4
     private const val SEND_CONFIRM_TIMEOUT_MS = 45_000L
 
     private val outboxLock = Any()
@@ -248,21 +249,47 @@ object GeminiBackgroundWorker {
         val u = chatUrl.trim()
         if (u.isEmpty() || prompt.isBlank()) return
         val key = outboxItemKey(u, prompt)
+        val normTarget = GeminiPlatformView.normalizeChatUrl(u)
         synchronized(outboxLock) {
             val items = loadOutboxItemsLocked(context)
-            val exists = items.any { it.optString("key", "") == key }
-            if (!exists) {
-                val obj = JSONObject()
-                obj.put("key", key)
-                obj.put("chatUrl", u)
-                obj.put("prompt", prompt)
-                obj.put("autoDownloadZip", autoDownloadZip)
-                obj.put("createdAt", System.currentTimeMillis())
-                items.add(obj)
-                saveOutboxItemsLocked(context, items)
-            }
+            // Replace any older pending error for the same project chatUrl so stale errors never pile up
+            val kept = items.filterNot {
+                val itKey = it.optString("key", "")
+                val itNorm = GeminiPlatformView.normalizeChatUrl(it.optString("chatUrl", ""))
+                itKey == key || (normTarget.isNotEmpty() && itNorm == normTarget)
+            }.toMutableList()
+            val obj = JSONObject()
+            obj.put("key", key)
+            obj.put("chatUrl", u)
+            obj.put("prompt", prompt)
+            obj.put("autoDownloadZip", autoDownloadZip)
+            obj.put("createdAt", System.currentTimeMillis())
+            kept.add(obj)
+            saveOutboxItemsLocked(context, kept)
         }
         ensureNetworkCallback(context.applicationContext)
+    }
+
+    fun clearPendingErrorForUrl(context: Context, chatUrl: String) {
+        val normTarget = GeminiPlatformView.normalizeChatUrl(chatUrl)
+        if (normTarget.isEmpty()) return
+        val remainingEmpty: Boolean
+        synchronized(outboxLock) {
+            val items = loadOutboxItemsLocked(context)
+            val filtered = items.filterNot {
+                GeminiPlatformView.normalizeChatUrl(it.optString("chatUrl", "")) == normTarget
+            }
+            if (filtered.size != items.size) {
+                saveOutboxItemsLocked(context, filtered)
+            }
+            remainingEmpty = filtered.isEmpty()
+        }
+        if (remainingEmpty) {
+            outboxRetryAttempts = 0
+            outboxRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+            outboxRetryRunnable = null
+            unregisterNetworkCallback(context.applicationContext)
+        }
     }
 
     fun markPendingErrorPromptSent(context: Context, chatUrl: String, prompt: String) {
@@ -334,6 +361,24 @@ object GeminiBackgroundWorker {
     fun scheduleOutboxRetry(context: Context, reason: String) {
         val appCtx = context.applicationContext
         if (!hasPendingErrorOutbox(appCtx)) return
+        if (outboxRetryAttempts >= OUTBOX_MAX_RETRIES) {
+            val remainingEmpty: Boolean
+            synchronized(outboxLock) {
+                val items = loadOutboxItemsLocked(appCtx)
+                if (items.isNotEmpty()) items.removeAt(0)
+                saveOutboxItemsLocked(appCtx, items)
+                remainingEmpty = items.isEmpty()
+            }
+            outboxRetryAttempts = 0
+            outboxRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+            outboxRetryRunnable = null
+            if (remainingEmpty) {
+                unregisterNetworkCallback(appCtx)
+            } else {
+                mainHandler.postDelayed({ processOutbox(appCtx) }, 2500L)
+            }
+            return
+        }
         ensureNetworkCallback(appCtx)
         keepForegroundServiceAliveForOutbox(appCtx)
 

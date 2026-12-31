@@ -383,6 +383,14 @@ class MainActivity : FlutterActivity() {
                     GeminiPlatformView.activeInstance?.syncProjectTabs(enabled, urls)
                     result.success(true)
                 }
+                "geminiClearPendingError" -> {
+                    val url = call.argument<String>("url") ?: ""
+                    if (url.isNotBlank()) {
+                        GeminiBackgroundWorker.clearPendingErrorForUrl(applicationContext, url)
+                        GeminiPlatformView.activeInstance?.cancelPendingErrorForUrl(url)
+                    }
+                    result.success(true)
+                }
                 "geminiSendError" -> {
                     val url = call.argument<String>("url") ?: "https://gemini.google.com/app"
                     val prompt = call.argument<String>("prompt") ?: ""

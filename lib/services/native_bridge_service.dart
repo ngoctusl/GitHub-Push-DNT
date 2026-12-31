@@ -283,6 +283,15 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
+  Future<void> clearPendingGeminiError(String url) async {
+    if (url.trim().isEmpty) return;
+    try {
+      await _channel.invokeMethod<bool>('geminiClearPendingError', {
+        'url': url,
+      });
+    } catch (_) {}
+  }
+
   Future<bool> sendErrorToGeminiTab({
     required String url,
     required String prompt,

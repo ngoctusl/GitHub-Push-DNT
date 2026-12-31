@@ -1007,6 +1007,27 @@ class GeminiPlatformView(
 
     fun currentUrl(): String = tabs[visibleTabKey]?.webView?.url ?: tabs[visibleTabKey]?.initialUrl ?: HOME_URL
 
+    fun cancelPendingErrorForUrl(url: String) {
+        val norm = normalizeChatUrl(url)
+        if (norm.isEmpty()) return
+        mainHandler.post {
+            for (tab in tabs.values) {
+                val tabNorm = normalizeChatUrl(tab.webView.url ?: tab.initialUrl)
+                val initNorm = normalizeChatUrl(tab.initialUrl)
+                if (tabNorm == norm || initNorm == norm) {
+                    tab.pendingPrompt = ""
+                    tab.pendingAutoDownload = false
+                    tab.awaitingLoadToSend = false
+                    tab.activePromptConfirmed = true
+                    tab.activePromptText = ""
+                    tab.autoFixDeadlineMs = 0L
+                    tab.sendWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                    tab.sendWatchdogRunnable = null
+                }
+            }
+        }
+    }
+
     fun sendErrorPrompt(url: String, prompt: String, autoDownloadZip: Boolean, fromOutboxRetry: Boolean = false) {
         val target = url.trim().ifEmpty { HOME_URL }
         if (prompt.isBlank()) return

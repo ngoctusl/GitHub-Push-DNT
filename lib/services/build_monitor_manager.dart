@@ -952,6 +952,10 @@ class BuildMonitorManager extends ChangeNotifier {
         if (!silentFirstLoad) {
           if (latest.isRunning) {
             final targetVer = targetVersionForRun(latest) ?? '#${latest.runNumber}';
+            final activeChatUrl = geminiChatUrlFor(fullName);
+            if (activeChatUrl != null && activeChatUrl.isNotEmpty) {
+              unawaited(nativeBridge.clearPendingGeminiError(activeChatUrl));
+            }
             final transition = _formatVersionTransition(prevVer, targetVer);
             final est = estimateBuildProgress(fullName, latest);
             await nativeBridge.showAlertNotification(
@@ -966,6 +970,10 @@ class BuildMonitorManager extends ChangeNotifier {
           } else if (latest.isSuccess) {
             _lastPushedFilesByRepo.remove(fullName);
             _autoFixAttempts.remove(fullName);
+            final doneChatUrl = geminiChatUrlFor(fullName);
+            if (doneChatUrl != null && doneChatUrl.isNotEmpty) {
+              unawaited(nativeBridge.clearPendingGeminiError(doneChatUrl));
+            }
             final rel = earlyCompletedFromRelease
                 ? _latestReleaseByRepo[fullName]
                 : await api.getLatestRelease(owner, repo);
@@ -1037,8 +1045,12 @@ class BuildMonitorManager extends ChangeNotifier {
               _autoFixAttemptAt.remove(fullName);
             }
             final tries = _autoFixAttempts[fullName] ?? 0;
+            final runTime = latest.updatedAt ?? latest.createdAt;
+            final isFreshFailure = runTime == null ||
+                DateTime.now().difference(runTime) <= const Duration(minutes: 8);
             if (_autoFixWithGemini &&
                 chatUrl != null &&
+                isFreshFailure &&
                 tries < 3 &&
                 !_autoFixDispatchedRunIds.contains(latest.id)) {
               _autoFixDispatchedRunIds.add(latest.id);
