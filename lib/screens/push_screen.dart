@@ -529,6 +529,16 @@ class _PushScreenState extends State<PushScreen> {
         },
       );
 
+      // Auto-assign ZIP watch rule from the first ZIP pushed for this repo
+      String? autoRuleKw;
+      if (_lastZipName != null && _lastZipName!.trim().isNotEmpty) {
+        autoRuleKw = await widget.zipWatcher.autoAssignRepoRuleIfMissing(
+          zipName: _lastZipName,
+          repoFullName: repo.fullName,
+          fallbackRepoName: repo.name,
+        );
+      }
+
       // Post-push ZIP cleanup (delete pushed ZIP / delete older ZIP versions)
       String? cleanupNote;
       if (_lastZipPath != null || _lastZipName != null) {
@@ -557,7 +567,8 @@ class _PushScreenState extends State<PushScreen> {
         _zipCheckMessage = null;
       });
 
-      final extra = cleanupNote != null ? ' • $cleanupNote' : '';
+      final ruleNote = autoRuleKw != null ? ' • Đã tự gán quy tắc "$autoRuleKw"' : '';
+      final extra = '${cleanupNote != null ? ' • $cleanupNote' : ''}$ruleNote';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(

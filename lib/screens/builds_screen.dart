@@ -13,6 +13,7 @@ class BuildsScreen extends StatefulWidget {
   final ZipAutoWatcherService zipWatcher;
   final GitHubRepo? selectedRepo;
   final VoidCallback? onSwitchToGemini;
+  final Future<void> Function(String repoFullName)? onRepoDeleted;
 
   const BuildsScreen({
     super.key,
@@ -22,6 +23,7 @@ class BuildsScreen extends StatefulWidget {
     required this.zipWatcher,
     required this.selectedRepo,
     this.onSwitchToGemini,
+    this.onRepoDeleted,
   });
 
   @override
@@ -349,6 +351,59 @@ class _BuildsScreenState extends State<BuildsScreen> {
                       ],
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.warning_amber_rounded, size: 16, color: Color(0xFFEF4444)),
+                            SizedBox(width: 6),
+                            Text(
+                              'Vùng nguy hiểm',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFFEF4444),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFFEF4444),
+                              side: BorderSide(
+                                color: const Color(0xFFEF4444).withValues(alpha: 0.55),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx, null);
+                              _confirmAndDeleteRepo(repoFullName);
+                            },
+                            icon: const Icon(Icons.delete_forever_rounded, size: 16),
+                            label: const Text(
+                              'Xoá dự án này trên GitHub',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -417,6 +472,717 @@ class _BuildsScreenState extends State<BuildsScreen> {
         duration: const Duration(seconds: 3),
       ),
     );
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  Future<void> _openReleaseManagerSheet(String repoFullName) async {
+    final parts = repoFullName.split('/');
+    if (parts.length != 2) return;
+    final displayName = widget.monitor.displayNameFor(repoFullName);
+
+    List<ReleaseInfo> releases = <ReleaseInfo>[];
+    final selectedIds = <int>{};
+    bool isLoading = true;
+    bool isDeleting = false;
+    bool deleteTags = true;
+    int deleteDone = 0;
+    int deleteTotal = 0;
+    String? loadError;
+    bool startedLoad = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          if (!startedLoad) {
+            startedLoad = true;
+            widget.api.listAllReleases(parts[0], parts[1]).then((list) {
+              if (!ctx.mounted) return;
+              setSheetState(() {
+                releases = list;
+                isLoading = false;
+              });
+            }).catchError((e) {
+              if (!ctx.mounted) return;
+              setSheetState(() {
+                loadError = e.toString();
+                isLoading = false;
+              });
+            });
+          }
+
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          final cs = Theme.of(ctx).colorScheme;
+          int? newestPublishedId;
+          for (final r in releases) {
+            if (!r.isDraft && r.id > 0) {
+              newestPublishedId = r.id;
+              break;
+            }
+          }
+          final allSelected =
+              releases.isNotEmpty && selectedIds.length == releases.length;
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.78,
+            minChildSize: 0.45,
+            maxChildSize: 0.94,
+            builder: (ctx, scrollCtrl) => Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 2, 12, 8),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF59E0B).withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.sell_outlined,
+                          size: 19,
+                          color: Color(0xFFF59E0B),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Quản lý Release • $displayName',
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              isLoading
+                                  ? 'Đang tải danh sách Release từ GitHub...'
+                                  : '${releases.length} Release • Đã chọn ${selectedIds.length}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Đóng',
+                        onPressed: isDeleting ? null : () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                if (!isLoading && loadError == null && releases.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            avatar: Icon(
+                              allSelected
+                                  ? Icons.deselect_rounded
+                                  : Icons.select_all_rounded,
+                              size: 16,
+                            ),
+                            label: Text(
+                              allSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            onPressed: isDeleting
+                                ? null
+                                : () {
+                                    setSheetState(() {
+                                      if (allSelected) {
+                                        selectedIds.clear();
+                                      } else {
+                                        selectedIds
+                                          ..clear()
+                                          ..addAll(releases.map((r) => r.id));
+                                      }
+                                    });
+                                  },
+                          ),
+                          if (releases.length > 1) ...[
+                            const SizedBox(width: 8),
+                            ActionChip(
+                              visualDensity: VisualDensity.compact,
+                              avatar: const Icon(
+                                Icons.auto_delete_outlined,
+                                size: 16,
+                                color: Color(0xFFF59E0B),
+                              ),
+                              label: const Text(
+                                'Chọn bản cũ (giữ mới nhất)',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                              onPressed: isDeleting
+                                  ? null
+                                  : () {
+                                      setSheetState(() {
+                                        selectedIds.clear();
+                                        for (final r in releases) {
+                                          if (r.id != newestPublishedId) {
+                                            selectedIds.add(r.id);
+                                          }
+                                        }
+                                      });
+                                    },
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                if (isDeleting)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Đang xoá Release ($deleteDone/$deleteTotal)...',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFFEF4444),
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        LinearProgressIndicator(
+                          value: deleteTotal > 0 ? deleteDone / deleteTotal : null,
+                          minHeight: 4,
+                          color: const Color(0xFFEF4444),
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  child: isLoading
+                      ? const Center(child: CircularProgressIndicator())
+                      : loadError != null
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(20),
+                                child: Text(
+                                  'Không tải được danh sách Release:
+$loadError',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(color: Color(0xFFEF4444)),
+                                ),
+                              ),
+                            )
+                          : releases.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    'Dự án này chưa có Release nào trên GitHub.',
+                                    style: TextStyle(color: cs.onSurfaceVariant),
+                                  ),
+                                )
+                              : ListView.separated(
+                                  controller: scrollCtrl,
+                                  padding: const EdgeInsets.fromLTRB(14, 2, 14, 14),
+                                  itemCount: releases.length,
+                                  separatorBuilder: (_, __) => const SizedBox(height: 6),
+                                  itemBuilder: (ctx, idx) {
+                                    final rel = releases[idx];
+                                    final checked = selectedIds.contains(rel.id);
+                                    final isNewest = rel.id == newestPublishedId;
+                                    int totalBytes = 0;
+                                    for (final a in rel.assets) {
+                                      totalBytes += a.size;
+                                    }
+                                    final metaParts = <String>[
+                                      if (rel.publishedAt != null)
+                                        _formatTime(rel.publishedAt),
+                                      if (rel.assets.isNotEmpty)
+                                        '${rel.assets.length} tệp • ${_formatBytes(totalBytes)}'
+                                      else
+                                        'Không có tệp đính kèm',
+                                    ];
+                                    final showName = rel.name.trim().isNotEmpty &&
+                                        rel.name.trim() != rel.tagName.trim();
+
+                                    return Material(
+                                      color: checked
+                                          ? const Color(0xFFEF4444)
+                                              .withValues(alpha: isDark ? 0.14 : 0.08)
+                                          : (isDark
+                                              ? const Color(0xFF131C2E)
+                                              : const Color(0xFFF8FAFC)),
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(12),
+                                        onTap: isDeleting
+                                            ? null
+                                            : () {
+                                                setSheetState(() {
+                                                  if (checked) {
+                                                    selectedIds.remove(rel.id);
+                                                  } else {
+                                                    selectedIds.add(rel.id);
+                                                  }
+                                                });
+                                              },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 9,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            borderRadius: BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: checked
+                                                  ? const Color(0xFFEF4444)
+                                                      .withValues(alpha: 0.55)
+                                                  : Theme.of(ctx).dividerColor,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Checkbox(
+                                                value: checked,
+                                                activeColor: const Color(0xFFEF4444),
+                                                visualDensity: VisualDensity.compact,
+                                                onChanged: isDeleting
+                                                    ? null
+                                                    : (v) {
+                                                        setSheetState(() {
+                                                          if (v == true) {
+                                                            selectedIds.add(rel.id);
+                                                          } else {
+                                                            selectedIds.remove(rel.id);
+                                                          }
+                                                        });
+                                                      },
+                                              ),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Wrap(
+                                                      spacing: 6,
+                                                      runSpacing: 4,
+                                                      crossAxisAlignment:
+                                                          WrapCrossAlignment.center,
+                                                      children: [
+                                                        Text(
+                                                          rel.tagName.isNotEmpty
+                                                              ? rel.tagName
+                                                              : 'Release #${rel.id}',
+                                                          style: const TextStyle(
+                                                            fontSize: 13.5,
+                                                            fontWeight: FontWeight.w700,
+                                                          ),
+                                                        ),
+                                                        if (isNewest)
+                                                          Container(
+                                                            padding: const EdgeInsets.symmetric(
+                                                              horizontal: 6,
+                                                              vertical: 1.5,
+                                                            ),
+                                                            decoration: BoxDecoration(
+                                                              color: const Color(0xFF22C55E)
+                                                                  .withValues(alpha: 0.16),
+                                                              borderRadius:
+                                                                  BorderRadius.circular(6),
+                                                            ),
+                                                            child: const Text(
+                                                              'Mới nhất',
+                                                              style: TextStyle(
+                                                                fontSize: 10,
+                                                                fontWeight: FontWeight.w700,
+                                                                color: Color(0xFF22C55E),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        if (rel.isDraft)
+                                                          Container(
+                                                            padding: const EdgeInsets.symmetric(
+                                                              horizontal: 6,
+                                                              vertical: 1.5,
+                                                            ),
+                                                            decoration: BoxDecoration(
+                                                              color: const Color(0xFFF59E0B)
+                                                                  .withValues(alpha: 0.18),
+                                                              borderRadius:
+                                                                  BorderRadius.circular(6),
+                                                            ),
+                                                            child: const Text(
+                                                              'Draft',
+                                                              style: TextStyle(
+                                                                fontSize: 10,
+                                                                fontWeight: FontWeight.w700,
+                                                                color: Color(0xFFF59E0B),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                      ],
+                                                    ),
+                                                    if (showName) ...[
+                                                      const SizedBox(height: 2),
+                                                      Text(
+                                                        rel.name,
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                          color: cs.onSurface,
+                                                        ),
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                      ),
+                                                    ],
+                                                    const SizedBox(height: 2),
+                                                    Text(
+                                                      metaParts.join(' • '),
+                                                      style: TextStyle(
+                                                        fontSize: 11,
+                                                        color: cs.onSurfaceVariant,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                ),
+                if (!isLoading && loadError == null && releases.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        top: BorderSide(color: Theme.of(ctx).dividerColor),
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Checkbox(
+                              value: deleteTags,
+                              visualDensity: VisualDensity.compact,
+                              onChanged: isDeleting
+                                  ? null
+                                  : (v) => setSheetState(() => deleteTags = v == true),
+                            ),
+                            const Expanded(
+                              child: Text(
+                                'Xoá luôn Git tag đi kèm (khuyên bật)',
+                                style: TextStyle(fontSize: 12.5),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFFEF4444),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                            ),
+                            onPressed: (selectedIds.isEmpty || isDeleting)
+                                ? null
+                                : () async {
+                                    final toDelete = releases
+                                        .where((r) => selectedIds.contains(r.id))
+                                        .toList();
+                                    final ok = await showDialog<bool>(
+                                      context: ctx,
+                                      builder: (dCtx) => AlertDialog(
+                                        title: const Text('Xác nhận xoá Release'),
+                                        content: Text(
+                                          'Xoá ${toDelete.length} Release đã chọn của "$displayName"${deleteTags ? ' (kèm Git tag)' : ''}?
+
+Hành động này không thể hoàn tác.',
+                                        ),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () => Navigator.pop(dCtx, false),
+                                            child: const Text('Hủy'),
+                                          ),
+                                          FilledButton(
+                                            style: FilledButton.styleFrom(
+                                              backgroundColor: const Color(0xFFEF4444),
+                                              foregroundColor: Colors.white,
+                                            ),
+                                            onPressed: () => Navigator.pop(dCtx, true),
+                                            child: const Text('Xoá ngay'),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    if (ok != true || !ctx.mounted) return;
+
+                                    setSheetState(() {
+                                      isDeleting = true;
+                                      deleteDone = 0;
+                                      deleteTotal = toDelete.length;
+                                    });
+                                    final res = await widget.monitor.deleteSelectedReleases(
+                                      repoFullName,
+                                      toDelete,
+                                      deleteTags: deleteTags,
+                                      onProgress: (done, total) {
+                                        if (!ctx.mounted) return;
+                                        setSheetState(() {
+                                          deleteDone = done;
+                                          deleteTotal = total;
+                                        });
+                                      },
+                                    );
+                                    if (!ctx.mounted) return;
+                                    final deletedSet = toDelete.map((r) => r.id).toSet();
+                                    setSheetState(() {
+                                      isDeleting = false;
+                                      if (res.failedCount == 0) {
+                                        releases = releases
+                                            .where((r) => !deletedSet.contains(r.id))
+                                            .toList();
+                                        selectedIds.clear();
+                                      }
+                                    });
+                                    if (res.failedCount > 0) {
+                                      // Reload fresh list from GitHub to reflect partial success accurately
+                                      try {
+                                        final refreshed = await widget.api
+                                            .listAllReleases(parts[0], parts[1]);
+                                        if (ctx.mounted) {
+                                          setSheetState(() {
+                                            releases = refreshed;
+                                            selectedIds.removeWhere(
+                                              (id) => !refreshed.any((r) => r.id == id),
+                                            );
+                                          });
+                                        }
+                                      } catch (_) {}
+                                    }
+                                    if (!mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          res.failedCount == 0
+                                              ? 'Đã xoá ${res.deletedCount} Release của $displayName.'
+                                              : 'Đã xoá ${res.deletedCount} Release, lỗi ${res.failedCount}: ${res.lastError ?? ""}',
+                                        ),
+                                        backgroundColor: res.failedCount == 0
+                                            ? const Color(0xFF15803D)
+                                            : const Color(0xFFB91C1C),
+                                        duration: const Duration(seconds: 4),
+                                      ),
+                                    );
+                                  },
+                            icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                            label: Text(
+                              selectedIds.isEmpty
+                                  ? 'Chọn Release để xoá'
+                                  : 'Xoá ${selectedIds.length} Release đã chọn',
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _confirmAndDeleteRepo(String repoFullName) async {
+    final originalName = repoFullName.split('/').last;
+    final displayName = widget.monitor.displayNameFor(repoFullName);
+    final confirmCtrl = TextEditingController();
+    bool isDeleting = false;
+    String? inlineError;
+
+    final deleted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final typed = confirmCtrl.text.trim();
+          final matches = typed == originalName || typed == repoFullName;
+          return AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.delete_forever_rounded, color: Color(0xFFEF4444)),
+                SizedBox(width: 8),
+                Expanded(child: Text('Xoá dự án trên GitHub')),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Text(
+                      'Cảnh báo: Kho "$repoFullName" sẽ bị XOÁ VĨNH VIỄN khỏi GitHub (bao gồm toàn bộ mã nguồn, Releases và Actions) và không thể khôi phục.
+
+App cũng sẽ tự gỡ thẻ dự án, quy tắc canh ZIP và link Gemini đi kèm.',
+                      style: const TextStyle(fontSize: 12.5, height: 1.35),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Nhập tên repo để xác nhận: $originalName',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Copy tên repo',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: isDeleting
+                            ? null
+                            : () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: originalName),
+                                );
+                                if (!ctx.mounted) return;
+                                setDlgState(() {
+                                  inlineError = 'Đã copy "$originalName" vào bộ nhớ tạm.';
+                                });
+                              },
+                        icon: const Icon(Icons.copy_rounded, size: 16),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: confirmCtrl,
+                    enabled: !isDeleting,
+                    onChanged: (_) => setDlgState(() => inlineError = null),
+                    decoration: InputDecoration(
+                      hintText: originalName,
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  if (isDeleting)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 10),
+                      child: LinearProgressIndicator(
+                        minHeight: 3,
+                        color: Color(0xFFEF4444),
+                      ),
+                    ),
+                  if (inlineError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        inlineError!,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: inlineError!.startsWith('Đã copy')
+                              ? const Color(0xFF38BDF8)
+                              : const Color(0xFFEF4444),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isDeleting ? null : () => Navigator.pop(ctx, false),
+                child: const Text('Hủy'),
+              ),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFFEF4444),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: (!matches || isDeleting)
+                    ? null
+                    : () async {
+                        setDlgState(() {
+                          isDeleting = true;
+                          inlineError = null;
+                        });
+                        try {
+                          await widget.monitor.deleteRepoAndCleanup(repoFullName);
+                          await widget.zipWatcher.cleanupRepoData(repoFullName);
+                          if (widget.onRepoDeleted != null) {
+                            await widget.onRepoDeleted!(repoFullName);
+                          }
+                          if (ctx.mounted) Navigator.pop(ctx, true);
+                        } on GitHubApiException catch (e) {
+                          if (!ctx.mounted) return;
+                          setDlgState(() {
+                            isDeleting = false;
+                            inlineError = e.message;
+                          });
+                        } catch (e) {
+                          if (!ctx.mounted) return;
+                          setDlgState(() {
+                            isDeleting = false;
+                            inlineError = 'Không xoá được dự án: $e';
+                          });
+                        }
+                      },
+                icon: const Icon(Icons.delete_forever_rounded, size: 17),
+                label: Text(isDeleting ? 'Đang xoá...' : 'Xoá vĩnh viễn'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (deleted == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đã xoá vĩnh viễn "$displayName" khỏi GitHub và dọn sạch cấu hình.'),
+          backgroundColor: const Color(0xFF15803D),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    }
   }
 
   Future<void> _bulkCleanupAllRepos() async {
@@ -1478,7 +2244,38 @@ class _BuildsScreenState extends State<BuildsScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
+                        Material(
+                          color: const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.16 : 0.12),
+                          borderRadius: BorderRadius.circular(99),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(99),
+                            onTap: () => _openReleaseManagerSheet(item.repoFullName),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.sell_outlined,
+                                    size: 13,
+                                    color: Color(0xFFF59E0B),
+                                  ),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'Release',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFFF59E0B),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
                         Material(
                           color: Theme.of(context).colorScheme.primary.withValues(alpha: isDark ? 0.16 : 0.10),
                           borderRadius: BorderRadius.circular(99),
@@ -1486,7 +2283,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                             borderRadius: BorderRadius.circular(99),
                             onTap: () => _editDisplayName(item.repoFullName),
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -1495,9 +2292,9 @@ class _BuildsScreenState extends State<BuildsScreen> {
                                     size: 13.5,
                                     color: Theme.of(context).colorScheme.primary,
                                   ),
-                                  const SizedBox(width: 5),
+                                  const SizedBox(width: 4),
                                   Text(
-                                    hasGeminiLink ? 'Cấu hình • Gemini' : 'Cấu hình',
+                                    'Cấu hình',
                                     style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w700,
@@ -1505,6 +2302,26 @@ class _BuildsScreenState extends State<BuildsScreen> {
                                     ),
                                   ),
                                 ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Tooltip(
+                          message: 'Xoá dự án trên GitHub',
+                          child: Material(
+                            color: const Color(0xFFEF4444).withValues(alpha: isDark ? 0.16 : 0.10),
+                            borderRadius: BorderRadius.circular(99),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(99),
+                              onTap: () => _confirmAndDeleteRepo(item.repoFullName),
+                              child: const Padding(
+                                padding: EdgeInsets.all(6),
+                                child: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 15,
+                                  color: Color(0xFFEF4444),
+                                ),
                               ),
                             ),
                           ),

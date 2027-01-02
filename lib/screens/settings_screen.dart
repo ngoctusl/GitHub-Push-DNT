@@ -282,21 +282,36 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     }
   }
 
-  Future<void> _showAddZipRuleDialog() async {
+  Future<void> _showAddZipRuleDialog({
+    String? initialKeyword,
+    String? initialRepoFullName,
+  }) async {
     if (widget.repos.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Hãy kết nối GitHub để tải danh sách dự án trước.')),
       );
       return;
     }
+    final isEdit = initialKeyword != null;
     GitHubRepo selectedRepo = widget.repos.first;
-    final kwCtrl = TextEditingController(text: selectedRepo.name);
+    if (initialRepoFullName != null && initialRepoFullName.trim().isNotEmpty) {
+      final targetLower = initialRepoFullName.trim().toLowerCase();
+      for (final r in widget.repos) {
+        if (r.fullName.trim().toLowerCase() == targetLower) {
+          selectedRepo = r;
+          break;
+        }
+      }
+    }
+    final kwCtrl = TextEditingController(
+      text: isEdit ? initialKeyword : selectedRepo.name,
+    );
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
-          title: const Text('Thêm quy tắc canh tên ZIP'),
+          title: Text(isEdit ? 'Sửa quy tắc canh tên ZIP' : 'Thêm quy tắc canh tên ZIP'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -315,9 +330,12 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     .toList(),
                 onChanged: (r) {
                   if (r != null) {
+                    final prevName = selectedRepo.name;
                     setDlgState(() {
                       selectedRepo = r;
-                      kwCtrl.text = r.name;
+                      if (!isEdit || kwCtrl.text.trim().isEmpty || kwCtrl.text.trim() == prevName) {
+                        kwCtrl.text = r.name;
+                      }
                     });
                   }
                 },
@@ -340,14 +358,25 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Lưu quy tắc')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(isEdit ? 'Cập nhật' : 'Lưu quy tắc'),
+            ),
           ],
         ),
       ),
     );
 
     if (ok == true && kwCtrl.text.trim().isNotEmpty) {
-      await widget.zipWatcher.addRepoRule(kwCtrl.text.trim(), selectedRepo.fullName);
+      if (isEdit) {
+        await widget.zipWatcher.updateRepoRule(
+          initialKeyword,
+          kwCtrl.text.trim(),
+          selectedRepo.fullName,
+        );
+      } else {
+        await widget.zipWatcher.addRepoRule(kwCtrl.text.trim(), selectedRepo.fullName);
+      }
     }
   }
 
@@ -989,7 +1018,14 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       )
-                    else
+                    else ...[
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          'Tự gán theo file ZIP đầu tiên đẩy lên • Ấn giữ quy tắc để sửa',
+                          style: TextStyle(fontSize: 11, color: Colors.grey),
+                        ),
+                      ),
                       for (final entry in w.repoRules.entries)
                         ListTile(
                           dense: true,
@@ -997,11 +1033,16 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                           leading: const Icon(Icons.label_important_outline, size: 18),
                           title: Text('"${entry.key}"', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                           subtitle: Text('-> ${entry.value}', style: const TextStyle(fontSize: 12)),
+                          onLongPress: () => _showAddZipRuleDialog(
+                            initialKeyword: entry.key,
+                            initialRepoFullName: entry.value,
+                          ),
                           trailing: IconButton(
                             icon: const Icon(Icons.close, size: 18),
                             onPressed: () => w.removeRepoRule(entry.key),
                           ),
                         ),
+                    ],
                     if (w.repoRules.isNotEmpty)
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,

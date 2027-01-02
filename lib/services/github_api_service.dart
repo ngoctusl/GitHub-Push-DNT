@@ -187,6 +187,26 @@ class GitHubApiService {
     return GitHubRepo.fromJson(_decodeBody(res) as Map<String, dynamic>);
   }
 
+  /// Permanently deletes a GitHub repository. Requires `delete_repo` (Classic PAT)
+  /// or `Administration: Read and write` (Fine-grained PAT).
+  Future<void> deleteRepo(String owner, String repo) async {
+    final res = await _delete(
+      Uri.parse('$_baseUrl/repos/$owner/$repo'),
+      headers: _headers,
+    );
+    if (res.statusCode == 404) return;
+    if (res.statusCode == 403) {
+      throw GitHubApiException(
+        403,
+        'Token hiện tại chưa có quyền xoá repo. Hãy vào GitHub → Settings → Developer settings → Personal access tokens, tick thêm quyền "delete_repo" (Classic) hoặc "Administration: Read and write" (Fine-grained) rồi lưu lại Token trong tab Cài đặt.',
+      );
+    }
+    _ensureOk(res);
+    final prefix = '$_baseUrl/repos/$owner/$repo';
+    _etagCache.removeWhere((k, _) => k.startsWith(prefix));
+    _etagBodyCache.removeWhere((k, _) => k.startsWith(prefix));
+  }
+
   Future<List<String>> listBranches(String owner, String repo) async {
     final res = await _get(
       Uri.parse('$_baseUrl/repos/$owner/$repo/branches?per_page=100'),
@@ -752,6 +772,54 @@ class GitHubApiService {
         .whereType<Map<String, dynamic>>()
         .map(ReleaseInfo.fromJson)
         .toList();
+  }
+
+  Future<List<ReleaseInfo>> listAllReleases(
+    String owner,
+    String repo, {
+    int maxPages = 5,
+  }) async {
+    final all = <ReleaseInfo>[];
+    for (int page = 1; page <= maxPages; page++) {
+      final batch = await listReleases(owner, repo, perPage: 100, page: page);
+      if (batch.isEmpty) break;
+      all.addAll(batch);
+      if (batch.length < 100) break;
+    }
+    all.sort((a, b) {
+      final ta = a.publishedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final tb = b.publishedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      return tb.compareTo(ta);
+    });
+    return all;
+  }
+
+  Future<void> deleteRelease(
+    String owner,
+    String repo,
+    int releaseId, {
+    String? tagName,
+    bool deleteTag = true,
+  }) async {
+    final res = await _delete(
+      Uri.parse('$_baseUrl/repos/$owner/$repo/releases/$releaseId'),
+      headers: _headers,
+    );
+    if (res.statusCode != 404) {
+      _ensureOk(res);
+    }
+    if (deleteTag && tagName != null && tagName.trim().isNotEmpty) {
+      try {
+        final encodedTag = Uri.encodeComponent(tagName.trim());
+        await _delete(
+          Uri.parse('$_baseUrl/repos/$owner/$repo/git/refs/tags/$encodedTag'),
+          headers: _headers,
+        );
+      } catch (_) {}
+    }
+    final latestKey = '$_baseUrl/repos/$owner/$repo/releases/latest';
+    _etagCache.remove(latestKey);
+    _etagBodyCache.remove(latestKey);
   }
 
   /// Keeps only the [keepCount] newest published GitHub Releases (>= 1) and deletes older releases + git tags.

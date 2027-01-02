@@ -243,6 +243,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _loadBranchesFor(repo);
   }
 
+  Future<void> _handleRepoDeleted(String repoFullName) async {
+    final lower = repoFullName.toLowerCase();
+    final updatedRepos = _repos.where((r) => r.fullName.toLowerCase() != lower).toList();
+    final wasSelected = (_selectedRepo?.fullName.toLowerCase() ?? '') == lower;
+    final nextSelected = wasSelected
+        ? (updatedRepos.isNotEmpty ? updatedRepos.first : null)
+        : _selectedRepo;
+    _zipWatcher.updateRepos(updatedRepos);
+    if (!mounted) return;
+    setState(() {
+      _repos = updatedRepos;
+      _selectedRepo = nextSelected;
+      if (nextSelected == null) {
+        _branches = <String>['main'];
+        _selectedBranch = 'main';
+      }
+    });
+    if (wasSelected) {
+      if (nextSelected != null) {
+        await _storage.saveSelectedRepo(nextSelected.fullName);
+        await _loadBranchesFor(nextSelected);
+      } else {
+        await _storage.saveSelectedRepo('');
+      }
+    }
+  }
+
   Future<void> _handleCreateRepoAndPush(PendingZipUpdate item) async {
     final nameCtrl = TextEditingController(text: item.suggestedRepoName);
     bool isPrivate = false;
@@ -392,6 +419,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         zipWatcher: _zipWatcher,
         selectedRepo: _selectedRepo,
         onSwitchToGemini: () => setState(() => _tabIndex = 2),
+        onRepoDeleted: _handleRepoDeleted,
       ),
       PushScreen(
         api: _api,

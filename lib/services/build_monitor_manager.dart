@@ -317,6 +317,92 @@ class BuildMonitorManager extends ChangeNotifier {
     return deleted;
   }
 
+  Future<({int deletedCount, int failedCount, String? lastError})> deleteSelectedReleases(
+    String repoFullName,
+    List<ReleaseInfo> releases, {
+    bool deleteTags = true,
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final parts = repoFullName.split('/');
+    if (parts.length != 2 || !api.hasToken || releases.isEmpty) {
+      return (deletedCount: 0, failedCount: 0, lastError: null);
+    }
+    int deletedCount = 0;
+    int failedCount = 0;
+    String? lastError;
+    final total = releases.length;
+    for (int i = 0; i < total; i++) {
+      final rel = releases[i];
+      try {
+        await api.deleteRelease(
+          parts[0],
+          parts[1],
+          rel.id,
+          tagName: rel.tagName,
+          deleteTag: deleteTags,
+        );
+        deletedCount++;
+      } catch (e) {
+        failedCount++;
+        lastError = e.toString();
+      }
+      onProgress?.call(i + 1, total);
+    }
+    if (deletedCount > 0) {
+      try {
+        _latestReleaseByRepo[repoFullName] = await api.getLatestRelease(parts[0], parts[1]);
+      } catch (_) {
+        _latestReleaseByRepo.remove(repoFullName);
+      }
+      _releasesByRepo.remove(repoFullName);
+      _releasesLoadedRepos.remove(repoFullName);
+      notifyListeners();
+      unawaited(ensureReleasesLoaded(repoFullName, forceRefresh: true));
+    }
+    return (deletedCount: deletedCount, failedCount: failedCount, lastError: lastError);
+  }
+
+  /// Permanently deletes [repoFullName] on GitHub and cleans up all local monitor/config state.
+  Future<void> deleteRepoAndCleanup(String repoFullName) async {
+    final parts = repoFullName.split('/');
+    if (parts.length != 2 || !api.hasToken) {
+      throw GitHubApiException(400, 'Tên kho lưu trữ không hợp lệ hoặc chưa có Token.');
+    }
+    await api.deleteRepo(parts[0], parts[1]);
+
+    final oldGeminiUrl = _geminiUrls.remove(repoFullName);
+    if (oldGeminiUrl != null && oldGeminiUrl.trim().isNotEmpty) {
+      unawaited(nativeBridge.clearPendingErrorForUrl(oldGeminiUrl.trim()));
+    }
+
+    _watchedRepos = _watchedRepos.where((r) => r != repoFullName).toList();
+    _runsByRepo.remove(repoFullName);
+    _latestReleaseByRepo.remove(repoFullName);
+    _releasesByRepo.remove(repoFullName);
+    _releasesLoadedRepos.remove(repoFullName);
+    _loadingReleasesRepos.remove(repoFullName);
+    _preBuildByRepo.remove(repoFullName);
+    _versionFileByRepo.remove(repoFullName);
+    _displayNames.remove(repoFullName);
+    _keepReleasesByRepo.remove(repoFullName);
+    _pruneArtifactsByRepo.remove(repoFullName);
+
+    await storage.saveWatchedRepos(_watchedRepos);
+    await storage.saveRepoDisplayNames(_displayNames);
+    await storage.saveRepoGeminiUrls(_geminiUrls);
+    await storage.saveRepoKeepReleasesMap(_keepReleasesByRepo);
+    await storage.saveRepoPruneArtifactsMap(_pruneArtifactsByRepo);
+
+    if (_watchedRepos.isEmpty) {
+      await _stopForegroundIfNeeded();
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    } else if (activeRunningCount > 0) {
+      await _syncForegroundServiceState();
+    }
+    notifyListeners();
+  }
+
   Future<({int deletedCount, int freedBytes})> pruneRepoArtifactsNow(String repoFullName) async {
     final parts = repoFullName.split('/');
     if (parts.length != 2 || !api.hasToken) return (deletedCount: 0, freedBytes: 0);

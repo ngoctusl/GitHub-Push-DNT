@@ -443,6 +443,117 @@ class ZipAutoWatcherService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Removes ZIP watch rules, auto-monitor toggles, and pending updates for a deleted repository.
+  Future<void> cleanupRepoData(String repoFullName) async {
+    final targetLower = repoFullName.trim().toLowerCase();
+    if (targetLower.isEmpty) return;
+
+    final filteredRules = <String, String>{};
+    bool rulesChanged = false;
+    for (final entry in repoRules.entries) {
+      if (entry.value.trim().toLowerCase() == targetLower) {
+        rulesChanged = true;
+      } else {
+        filteredRules[entry.key] = entry.value;
+      }
+    }
+    if (rulesChanged) {
+      repoRules = filteredRules;
+      await storage.saveZipRepoRules(repoRules);
+    }
+
+    final removedMonitor = _repoAutoMonitor.remove(repoFullName);
+    if (removedMonitor != null) {
+      await storage.saveRepoGeminiAutoDownloadMap(_repoAutoMonitor);
+    }
+
+    _repos.removeWhere((r) => r.fullName.toLowerCase() == targetLower);
+    pendingUpdates.removeWhere(
+      (u) => (u.matchedRepo?.fullName.toLowerCase() ?? '') == targetLower,
+    );
+    await syncGeminiContinuousWatchToNative();
+    notifyListeners();
+  }
+
+  Future<void> updateRepoRule(
+    String oldKeyword,
+    String newKeyword,
+    String newRepoFullName,
+  ) async {
+    final cleanedNew = newKeyword.trim();
+    final cleanedRepo = newRepoFullName.trim();
+    if (cleanedNew.isEmpty || cleanedRepo.isEmpty) return;
+    final rebuilt = <String, String>{};
+    var replaced = false;
+    for (final entry in repoRules.entries) {
+      if (entry.key == oldKeyword) {
+        rebuilt[cleanedNew] = cleanedRepo;
+        replaced = true;
+      } else if (entry.key != cleanedNew) {
+        rebuilt[entry.key] = entry.value;
+      }
+    }
+    if (!replaced) {
+      rebuilt[cleanedNew] = cleanedRepo;
+    }
+    repoRules = rebuilt;
+    await storage.saveZipRepoRules(repoRules);
+    notifyListeners();
+  }
+
+  String deriveRuleKeywordFromZipName(String zipName, {String? fallbackRepoName}) {
+    var s = zipName.trim();
+    if (s.toLowerCase().endsWith('.zip')) {
+      s = s.substring(0, s.length - 4).trim();
+    }
+    // Strip browser duplicate suffixes like " (1)", " (2)"
+    s = s.replaceFirst(RegExp(r'\s*\(\d+\)\s*$'), '').trim();
+    // Strip trailing version tags like "-v1.0.159", "_v3.1.006+498", " v2.5.68", "-1.2.3"
+    s = s.replaceFirst(
+      RegExp(r'[\s._-]+(?:v|ver|version)?\d+\.\d+(?:\.\d+)*(?:[+-][0-9A-Za-z._-]+)?$', caseSensitive: false),
+      '',
+    ).trim();
+    s = s.replaceFirst(RegExp(r'[\s._-]+$'), '').trim();
+    final lower = s.toLowerCase();
+    final isGeneric = s.length < 3 ||
+        lower.startsWith('gemini_fix') ||
+        lower.startsWith('gemini_file') ||
+        lower == 'download' ||
+        lower == 'archive' ||
+        lower == 'file' ||
+        lower == 'zip';
+    if (isGeneric) {
+      return (fallbackRepoName ?? '').trim();
+    }
+    return s;
+  }
+
+  /// Automatically assigns a ZIP watch rule for [repoFullName] from the first pushed ZIP
+  /// if that repo does not already have any watch rule. Returns the created keyword, or null.
+  Future<String?> autoAssignRepoRuleIfMissing({
+    required String? zipName,
+    required String repoFullName,
+    String? fallbackRepoName,
+  }) async {
+    final targetRepo = repoFullName.trim();
+    if (targetRepo.isEmpty || zipName == null || zipName.trim().isEmpty) return null;
+    final targetLower = targetRepo.toLowerCase();
+    final alreadyHasRule = repoRules.values.any(
+      (v) => v.trim().toLowerCase() == targetLower,
+    );
+    if (alreadyHasRule) return null;
+    final keyword = deriveRuleKeywordFromZipName(
+      zipName,
+      fallbackRepoName: fallbackRepoName,
+    );
+    if (keyword.isEmpty) return null;
+    if (repoRules.containsKey(keyword)) return null;
+    repoRules = {...repoRules, keyword: targetRepo};
+    await storage.saveZipRepoRules(repoRules);
+    notifyListeners();
+    return keyword;
+  }
+
   Future<void> removeRepoRule(String keyword) async {
     final copy = Map<String, String>.from(repoRules);
     copy.remove(keyword);
@@ -1473,6 +1584,12 @@ class ZipAutoWatcherService extends ChangeNotifier {
       _processed.add(item.signature);
       await storage.addProcessedZipSignature(item.signature);
       _pendingUpdates.removeWhere((u) => u.signature == item.signature);
+
+      await autoAssignRepoRuleIfMissing(
+        zipName: item.zipName,
+        repoFullName: targetRepo.fullName,
+        fallbackRepoName: targetRepo.name,
+      );
 
       final cleanupNote = await handlePostPushZipCleanup(
         zipPath: item.zipPath,
