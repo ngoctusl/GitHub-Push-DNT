@@ -340,6 +340,142 @@ class LocalKotlinBuilderService extends ChangeNotifier {
     }
   }
 
+  /// Keeps only the [keepCount] newest locally-built APKs for [repoName] in DNT_Builder/apks/
+  /// (mirroring GitHub Release retention) and deletes older APKs.
+  Future<({int deletedCount, int freedBytes})> pruneLocalApksForRepo(
+    String repoName, {
+    required int keepCount,
+  }) async {
+    if (keepCount < 1 || repoName.trim().isEmpty) {
+      return (deletedCount: 0, freedBytes: 0);
+    }
+    int deleted = 0;
+    int freed = 0;
+    try {
+      final dir = Directory(apksDirPath);
+      if (!dir.existsSync()) return (deletedCount: 0, freedBytes: 0);
+      final prefix = '${repoName.trim().toLowerCase()}-';
+      final matches = <MapEntry<File, FileStat>>[];
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.isNotEmpty
+            ? entity.uri.pathSegments.last.toLowerCase()
+            : entity.path.split('/').last.toLowerCase();
+        if (name.startsWith(prefix) && name.endsWith('.apk')) {
+          try {
+            matches.add(MapEntry(entity, entity.statSync()));
+          } catch (_) {}
+        }
+      }
+      if (matches.length <= keepCount) return (deletedCount: 0, freedBytes: 0);
+      matches.sort((a, b) => b.value.modified.compareTo(a.value.modified));
+      for (final old in matches.sublist(keepCount)) {
+        try {
+          final sz = old.value.size;
+          old.key.deleteSync();
+          deleted++;
+          freed += sz;
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return (deletedCount: deleted, freedBytes: freed);
+  }
+
+  /// Keeps only the [keepNewestJobs] most recent build job log sets in DNT_Builder/jobs/.
+  Future<({int deletedFiles, int freedBytes})> pruneOldJobLogs({
+    int keepNewestJobs = 5,
+  }) async {
+    int deleted = 0;
+    int freed = 0;
+    try {
+      final dir = Directory(jobsDirPath);
+      if (!dir.existsSync()) return (deletedFiles: 0, freedBytes: 0);
+      final groups = <String, List<MapEntry<File, FileStat>>>{};
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.path.split('/').last;
+        final dot = name.lastIndexOf('.');
+        final base = dot > 0 ? name.substring(0, dot) : name;
+        try {
+          groups.putIfAbsent(base, () => <MapEntry<File, FileStat>>[]).add(
+                MapEntry(entity, entity.statSync()),
+              );
+        } catch (_) {}
+      }
+      if (groups.length <= keepNewestJobs) return (deletedFiles: 0, freedBytes: 0);
+      final entries = groups.entries.toList()
+        ..sort((a, b) {
+          DateTime maxA = DateTime.fromMillisecondsSinceEpoch(0);
+          for (final item in a.value) {
+            if (item.value.modified.isAfter(maxA)) maxA = item.value.modified;
+          }
+          DateTime maxB = DateTime.fromMillisecondsSinceEpoch(0);
+          for (final item in b.value) {
+            if (item.value.modified.isAfter(maxB)) maxB = item.value.modified;
+          }
+          return maxB.compareTo(maxA);
+        });
+      for (final oldGroup in entries.sublist(keepNewestJobs)) {
+        for (final item in oldGroup.value) {
+          try {
+            final sz = item.value.size;
+            item.key.deleteSync();
+            deleted++;
+            freed += sz;
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return (deletedFiles: deleted, freedBytes: freed);
+  }
+
+  /// Cleans old locally-built APKs across all projects (using each project's Release keep count)
+  /// plus old build job logs.
+  Future<({int deletedApks, int deletedLogs, int freedBytes})> pruneAllLocalArtifacts(
+    int Function(String repoName) keepCountForRepoName,
+  ) async {
+    int totalApks = 0;
+    int totalBytes = 0;
+    try {
+      final dir = Directory(apksDirPath);
+      if (dir.existsSync()) {
+        final byRepo = <String, List<MapEntry<File, FileStat>>>{};
+        for (final entity in dir.listSync(followLinks: false)) {
+          if (entity is! File) continue;
+          final name = entity.path.split('/').last;
+          if (!name.toLowerCase().endsWith('.apk')) continue;
+          final m = RegExp(r'^(.+?)-v?\d', caseSensitive: false).firstMatch(name);
+          final repoKey = (m?.group(1) ?? name.replaceAll(RegExp(r'\.apk$', caseSensitive: false), '')).trim();
+          if (repoKey.isEmpty) continue;
+          try {
+            byRepo.putIfAbsent(repoKey.toLowerCase(), () => <MapEntry<File, FileStat>>[]).add(
+                  MapEntry(entity, entity.statSync()),
+                );
+          } catch (_) {}
+        }
+        for (final entry in byRepo.entries) {
+          final keep = keepCountForRepoName(entry.key);
+          if (keep < 1 || entry.value.length <= keep) continue;
+          entry.value.sort((a, b) => b.value.modified.compareTo(a.value.modified));
+          for (final old in entry.value.sublist(keep)) {
+            try {
+              final sz = old.value.size;
+              old.key.deleteSync();
+              totalApks++;
+              totalBytes += sz;
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+    final logRes = await pruneOldJobLogs(keepNewestJobs: 5);
+    return (
+      deletedApks: totalApks,
+      deletedLogs: logRes.deletedFiles,
+      freedBytes: totalBytes + logRes.freedBytes,
+    );
+  }
+
   Map<String, String> _parseKeyValueFile(String path) {
     final out = <String, String>{};
     try {

@@ -1684,6 +1684,13 @@ class ZipAutoWatcherService extends ChangeNotifier {
             projectName: targetRepo.name,
           );
 
+          final keepRel = monitor.keepReleasesFor(targetRepo.fullName);
+          if (keepRel >= 1) {
+            await lb.pruneLocalApksForRepo(targetRepo.name, keepCount: keepRel);
+            unawaited(monitor.pruneRepoReleasesNow(targetRepo.fullName, overrideKeep: keepRel));
+          }
+          await lb.pruneOldJobLogs(keepNewestJobs: 5);
+
           monitor.clearPreBuildStage(targetRepo.fullName);
           await monitor.refreshRepo(targetRepo.fullName, silentFirstLoad: false);
           await nativeBridge.showAlertNotification(

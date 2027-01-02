@@ -627,6 +627,33 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       ),
                     OutlinedButton.icon(
                       onPressed: () async {
+                        final res = await lb.pruneAllLocalArtifacts((repoLower) {
+                          for (final full in widget.monitor.watchedRepos) {
+                            if (full.split('/').last.toLowerCase() == repoLower) {
+                              return widget.monitor.keepReleasesFor(full);
+                            }
+                          }
+                          return 3;
+                        });
+                        if (!mounted) return;
+                        final mb = (res.freedBytes / (1024 * 1024)).toStringAsFixed(1);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              (res.deletedApks > 0 || res.deletedLogs > 0)
+                                  ? 'Đã dọn ${res.deletedApks} APK cũ & ${res.deletedLogs} file log (giải phóng $mb MB).'
+                                  : 'Thư mục build trên máy đã gọn sạch (theo mức giữ Release từng dự án).',
+                            ),
+                            backgroundColor: const Color(0xFF15803D),
+                            duration: const Duration(seconds: 4),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.cleaning_services_outlined, size: 16),
+                      label: const Text('Dọn APK & log cũ', style: TextStyle(fontSize: 12)),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
                         await lb.ensureBuilderScriptsOnDisk();
                         final fresh = await lb.refreshEnvStatus();
                         if (!mounted) return;
