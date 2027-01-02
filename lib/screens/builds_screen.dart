@@ -685,8 +685,7 @@ class _BuildsScreenState extends State<BuildsScreen> {
                               child: Padding(
                                 padding: const EdgeInsets.all(20),
                                 child: Text(
-                                  'Không tải được danh sách Release:
-$loadError',
+                                  'Không tải được danh sách Release:\n$loadError',
                                   textAlign: TextAlign.center,
                                   style: const TextStyle(color: Color(0xFFEF4444)),
                                 ),
@@ -919,9 +918,7 @@ $loadError',
                                       builder: (dCtx) => AlertDialog(
                                         title: const Text('Xác nhận xoá Release'),
                                         content: Text(
-                                          'Xoá ${toDelete.length} Release đã chọn của "$displayName"${deleteTags ? ' (kèm Git tag)' : ''}?
-
-Hành động này không thể hoàn tác.',
+                                          'Xoá ${toDelete.length} Release đã chọn của "$displayName"${deleteTags ? ' (kèm Git tag)' : ''}?\n\nHành động này không thể hoàn tác.',
                                         ),
                                         actions: [
                                           TextButton(
@@ -1056,9 +1053,7 @@ Hành động này không thể hoàn tác.',
                       ),
                     ),
                     child: Text(
-                      'Cảnh báo: Kho "$repoFullName" sẽ bị XOÁ VĨNH VIỄN khỏi GitHub (bao gồm toàn bộ mã nguồn, Releases và Actions) và không thể khôi phục.
-
-App cũng sẽ tự gỡ thẻ dự án, quy tắc canh ZIP và link Gemini đi kèm.',
+                      'Cảnh báo: Kho "$repoFullName" sẽ bị XOÁ VĨNH VIỄN khỏi GitHub (bao gồm toàn bộ mã nguồn, Releases và Actions) và không thể khôi phục.\n\nApp cũng sẽ tự gỡ thẻ dự án, quy tắc canh ZIP và link Gemini đi kèm.',
                       style: const TextStyle(fontSize: 12.5, height: 1.35),
                     ),
                   ),

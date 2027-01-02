@@ -372,7 +372,7 @@ class BuildMonitorManager extends ChangeNotifier {
 
     final oldGeminiUrl = _geminiUrls.remove(repoFullName);
     if (oldGeminiUrl != null && oldGeminiUrl.trim().isNotEmpty) {
-      unawaited(nativeBridge.clearPendingErrorForUrl(oldGeminiUrl.trim()));
+      unawaited(nativeBridge.clearPendingGeminiError(oldGeminiUrl.trim()));
     }
 
     _watchedRepos = _watchedRepos.where((r) => r != repoFullName).toList();
