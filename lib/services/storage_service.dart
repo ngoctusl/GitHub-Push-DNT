@@ -35,6 +35,8 @@ class StorageService {
   static const String _keyRepoPruneArtifacts = 'dnt_repo_prune_artifacts_json';
   static const String _keyCancelOldBuildMaxPercent = 'dnt_cancel_old_build_max_percent';
   static const String _keyGeminiContinuousZipWatch = 'dnt_gemini_continuous_zip_watch';
+  static const String _keyLocalKotlinBuildEnabled = 'dnt_local_kotlin_build_enabled';
+  static const String _keyLocalBuildAutoInstall = 'dnt_local_build_auto_install';
 
   Future<String?> getToken() async {
     final prefs = await _prefs();
@@ -380,5 +382,25 @@ class StorageService {
   Future<void> setGeminiContinuousZipWatch(bool enabled) async {
     final prefs = await _prefs();
     await prefs.setBool(_keyGeminiContinuousZipWatch, enabled);
+  }
+
+  Future<bool> getLocalKotlinBuildEnabled() async {
+    final prefs = await _prefs();
+    return prefs.getBool(_keyLocalKotlinBuildEnabled) ?? false;
+  }
+
+  Future<void> setLocalKotlinBuildEnabled(bool enabled) async {
+    final prefs = await _prefs();
+    await prefs.setBool(_keyLocalKotlinBuildEnabled, enabled);
+  }
+
+  Future<bool> getLocalBuildAutoInstall() async {
+    final prefs = await _prefs();
+    return prefs.getBool(_keyLocalBuildAutoInstall) ?? true;
+  }
+
+  Future<void> setLocalBuildAutoInstall(bool enabled) async {
+    final prefs = await _prefs();
+    await prefs.setBool(_keyLocalBuildAutoInstall, enabled);
   }
 }

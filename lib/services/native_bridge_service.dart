@@ -309,6 +309,64 @@ class NativeBridgeService {
     }
   }
 
+  Future<bool> isTermuxInstalled() async {
+    try {
+      final res = await _channel.invokeMethod<bool>('isTermuxInstalled');
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openTermuxApp() async {
+    try {
+      final res = await _channel.invokeMethod<bool>('openTermuxApp');
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> hasTermuxRunCommandPermission() async {
+    try {
+      final res = await _channel.invokeMethod<bool>('hasTermuxRunCommandPermission');
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> requestTermuxRunCommandPermission() async {
+    try {
+      final res = await _channel.invokeMethod<bool>('requestTermuxRunCommandPermission');
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Map<String, dynamic>> runTermuxCommand({
+    required String commandPath,
+    List<String> arguments = const <String>[],
+    bool background = true,
+    String workdir = '/data/data/com.termux/files/home',
+  }) async {
+    try {
+      final res = await _channel.invokeMethod<Map<dynamic, dynamic>>('runTermuxCommand', {
+        'commandPath': commandPath,
+        'arguments': arguments,
+        'background': background,
+        'workdir': workdir,
+      });
+      if (res != null) {
+        return res.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{'ok': false, 'error': 'Không có phản hồi từ native'};
+    } catch (e) {
+      return <String, dynamic>{'ok': false, 'error': e.toString()};
+    }
+  }
+
   Future<bool> openExternalUrl(String url) async {
     try {
       final res = await _channel.invokeMethod<bool>('openExternalUrl', {

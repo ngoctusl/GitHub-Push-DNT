@@ -10,6 +10,7 @@ import '../core/app_version.dart';
 import '../core/models.dart';
 import 'build_monitor_manager.dart';
 import 'github_api_service.dart';
+import 'local_kotlin_builder_service.dart';
 import 'native_bridge_service.dart';
 import 'storage_service.dart';
 
@@ -93,6 +94,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
   final StorageService storage;
   final NativeBridgeService nativeBridge;
   final BuildMonitorManager monitor;
+  final LocalKotlinBuilderService? localBuilder;
 
   bool enabled = false;
   String mode = 'ask'; // 'ask' or 'auto'
@@ -126,6 +128,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
     required this.storage,
     required this.nativeBridge,
     required this.monitor,
+    this.localBuilder,
   });
 
   List<PendingZipUpdate> get pendingUpdates => List.unmodifiable(_pendingUpdates);
@@ -1522,6 +1525,169 @@ class ZipAutoWatcherService extends ChangeNotifier {
 
     final notifId = (targetRepo.fullName.hashCode.abs() % 80000) + 1000;
     try {
+      // Fast-path: pure native Kotlin Android project + Termux local builder ready -> build on phone (~15-45s)!
+      final lb = localBuilder;
+      final isPureKotlin = LocalKotlinBuilderService.isPureKotlinProjectPaths(
+        item.stagedFiles.map((f) => f.repoPath),
+      );
+      if (lb != null && lb.enabled && isPureKotlin && File(item.zipPath).existsSync()) {
+        final env = await lb.refreshEnvStatus();
+        if (env.isFullyReady) {
+          final dispName = monitor.displayNameFor(targetRepo.fullName);
+          final cleanVer = (item.detectedVersion ?? '').trim().replaceFirst(RegExp(r'^[vV]'), '');
+          final verTag = cleanVer.isNotEmpty ? 'v$cleanVer' : 'v${DateTime.now().millisecondsSinceEpoch ~/ 1000}';
+
+          monitor.setPreBuildStage(
+            targetRepo.fullName,
+            label: 'Build Kotlin trên máy...',
+            percent: 10,
+            targetVersion: cleanVer.isNotEmpty ? cleanVer : null,
+            preserveStartTime: false,
+          );
+          await nativeBridge.showAlertNotification(
+            id: notifId,
+            title: '$dispName • Build trên máy',
+            body: 'Phát hiện dự án thuần Kotlin ($verTag) • Đang biên dịch qua Termux...',
+            status: 'building',
+            isError: false,
+            openTab: 'projects',
+            progress: 10,
+          );
+
+          final buildRes = await lb.buildKotlinZipLocally(
+            zipPath: item.zipPath,
+            repoFullName: targetRepo.fullName,
+            repoName: targetRepo.name,
+            versionName: cleanVer,
+            onStage: (stage, pct) {
+              monitor.setPreBuildStage(
+                targetRepo.fullName,
+                label: stage,
+                percent: (pct * 0.78).round().clamp(10, 78),
+                targetVersion: cleanVer.isNotEmpty ? cleanVer : null,
+                preserveStartTime: true,
+              );
+              nativeBridge.showAlertNotification(
+                id: notifId,
+                title: '$dispName • Build trên máy',
+                body: '$stage ($pct%)',
+                status: 'building',
+                isError: false,
+                openTab: 'projects',
+                progress: (pct * 0.78).round().clamp(10, 78),
+                silentUpdate: true,
+              );
+            },
+          );
+
+          if (!buildRes.success || buildRes.apkPath == null) {
+            monitor.clearPreBuildStage(targetRepo.fullName);
+            _failedPushCooldown[item.signature] = DateTime.now();
+            item.isPushing = false;
+            notifyListeners();
+            await nativeBridge.showAlertNotification(
+              id: notifId,
+              title: '$dispName • Build trên máy LỖI (${buildRes.durationSec}s)',
+              body: buildRes.errorSummary.split('\n').first,
+              status: 'error',
+              isError: true,
+              openTab: 'projects',
+            );
+            final chatUrl = monitor.geminiChatUrlFor(targetRepo.fullName);
+            if (monitor.autoFixWithGemini && chatUrl != null && chatUrl.isNotEmpty) {
+              final aiPrompt =
+                  'Build Kotlin trên điện thoại (Termux) bị LỖI sau ${buildRes.durationSec}s, hãy sửa dứt điểm và tăng phiên bản:\n'
+                  '- Repo: ${targetRepo.fullName} | ZIP: ${item.zipName}\n'
+                  '```text\n${buildRes.errorSummary}\n```';
+              await nativeBridge.sendErrorToGeminiTab(
+                url: chatUrl,
+                prompt: aiPrompt,
+                autoDownloadZip: true,
+              );
+            }
+            return;
+          }
+
+          // Local build succeeded! Push source with [skip ci] + upload APK directly to GitHub Release
+          monitor.setPreBuildStage(
+            targetRepo.fullName,
+            label: 'Đẩy code [skip ci] & APK lên Release...',
+            percent: 84,
+            targetVersion: cleanVer.isNotEmpty ? cleanVer : null,
+            preserveStartTime: true,
+          );
+          await nativeBridge.showAlertNotification(
+            id: notifId,
+            title: '$dispName • Build xong (${buildRes.durationSec}s)',
+            body: 'Đang đồng bộ mã nguồn [skip ci] và tải APK lên GitHub Release...',
+            status: 'uploading',
+            isError: false,
+            openTab: 'projects',
+            progress: 85,
+            silentUpdate: true,
+          );
+
+          final commitMsg = '$verTag (${item.zipName}) [skip ci]';
+          await api.atomicPushFiles(
+            owner: targetRepo.owner,
+            repo: targetRepo.name,
+            branch: targetRepo.defaultBranch,
+            files: item.stagedFiles,
+            commitMessage: commitMsg,
+          );
+
+          final apkFileName = '${targetRepo.name}-$verTag.apk';
+          final rel = await api.createOrGetRelease(
+            owner: targetRepo.owner,
+            repo: targetRepo.name,
+            tagName: verTag,
+            name: '$dispName $verTag',
+            body: 'Build trực tiếp trên điện thoại trong ${buildRes.durationSec}s (${item.zipName}).',
+          );
+          if (rel.id > 0) {
+            await api.uploadReleaseAsset(
+              owner: targetRepo.owner,
+              repo: targetRepo.name,
+              releaseId: rel.id,
+              filePath: buildRes.apkPath!,
+              assetName: apkFileName,
+            );
+          }
+
+          _failedPushCooldown.remove(item.signature);
+          _processed.add(item.signature);
+          await storage.addProcessedZipSignature(item.signature);
+          _pendingUpdates.removeWhere((u) => u.signature == item.signature);
+
+          await autoAssignRepoRuleIfMissing(
+            zipName: item.zipName,
+            repoFullName: targetRepo.fullName,
+            fallbackRepoName: targetRepo.name,
+          );
+          await handlePostPushZipCleanup(
+            zipPath: item.zipPath,
+            zipName: item.zipName,
+            projectName: targetRepo.name,
+          );
+
+          monitor.clearPreBuildStage(targetRepo.fullName);
+          await monitor.refreshRepo(targetRepo.fullName, silentFirstLoad: false);
+          await nativeBridge.showAlertNotification(
+            id: notifId,
+            title: '$dispName $verTag • Xong trong ${buildRes.durationSec}s',
+            body: 'Đã build trên máy + đẩy APK lên GitHub Release. Chạm để cài đặt!',
+            status: 'success',
+            isError: false,
+            openTab: 'projects',
+          );
+          if (lb.autoInstallApk) {
+            await nativeBridge.installApk(buildRes.apkPath!);
+          }
+          item.isPushing = false;
+          notifyListeners();
+          return;
+        }
+      }
       final runningBeforePush = monitor.runsForRepo(targetRepo.fullName).where((r) => r.isRunning).toList();
       final verPrefix = item.detectedVersion != null ? 'v${item.detectedVersion} • ' : '';
       String pushNoticeBody;

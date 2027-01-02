@@ -444,6 +444,78 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "isTermuxInstalled" -> {
+                    val installed = try {
+                        packageManager.getPackageInfo("com.termux", 0)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(installed)
+                }
+                "openTermuxApp" -> {
+                    try {
+                        val launch = packageManager.getLaunchIntentForPackage("com.termux")
+                        if (launch != null) {
+                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(launch)
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "hasTermuxRunCommandPermission" -> {
+                    val ok = ContextCompat.checkSelfPermission(
+                        this,
+                        "com.termux.permission.RUN_COMMAND"
+                    ) == PackageManager.PERMISSION_GRANTED
+                    result.success(ok)
+                }
+                "requestTermuxRunCommandPermission" -> {
+                    try {
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf("com.termux.permission.RUN_COMMAND"),
+                            20262
+                        )
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "runTermuxCommand" -> {
+                    val cmdPath = call.argument<String>("commandPath") ?: ""
+                    val rawArgs = call.argument<List<*>>("arguments") ?: emptyList<Any>()
+                    val argsArr = rawArgs.mapNotNull { it?.toString() }.toTypedArray()
+                    val background = call.argument<Boolean>("background") ?: true
+                    val workdir = call.argument<String>("workdir") ?: "/data/data/com.termux/files/home"
+                    if (cmdPath.isBlank()) {
+                        result.success(mapOf("ok" to false, "error" to "Thiếu commandPath"))
+                    } else {
+                        try {
+                            val intent = Intent().apply {
+                                setClassName("com.termux", "com.termux.app.RunCommandService")
+                                action = "com.termux.RUN_COMMAND"
+                                putExtra("com.termux.RUN_COMMAND_PATH", cmdPath)
+                                putExtra("com.termux.RUN_COMMAND_ARGUMENTS", argsArr)
+                                putExtra("com.termux.RUN_COMMAND_WORKDIR", workdir)
+                                putExtra("com.termux.RUN_COMMAND_BACKGROUND", background)
+                                putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                ContextCompat.startForegroundService(this, intent)
+                            } else {
+                                startService(intent)
+                            }
+                            result.success(mapOf("ok" to true))
+                        } catch (e: Exception) {
+                            result.success(mapOf("ok" to false, "error" to (e.message ?: e.toString())))
+                        }
+                    }
+                }
                 "openExternalUrl" -> {
                     val url = call.argument<String>("url")
                     if (url.isNullOrEmpty()) {

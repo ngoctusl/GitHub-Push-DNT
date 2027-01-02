@@ -5,6 +5,7 @@ import '../services/app_updater_service.dart';
 import '../services/build_monitor_manager.dart';
 import '../services/github_api_service.dart';
 import '../services/native_bridge_service.dart';
+import '../services/local_kotlin_builder_service.dart';
 import '../services/storage_service.dart';
 import '../services/zip_auto_watcher_service.dart';
 import 'builds_screen.dart';
@@ -25,6 +26,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final GitHubApiService _api;
   late final BuildMonitorManager _monitor;
   late final AppUpdaterService _updater;
+  late final LocalKotlinBuilderService _localBuilder;
   late final ZipAutoWatcherService _zipWatcher;
 
   int _tabIndex = 0;
@@ -52,11 +54,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       storage: _storage,
       nativeBridge: _nativeBridge,
     );
+    _localBuilder = LocalKotlinBuilderService(
+      storage: _storage,
+      nativeBridge: _nativeBridge,
+    );
     _zipWatcher = ZipAutoWatcherService(
       api: _api,
       storage: _storage,
       nativeBridge: _nativeBridge,
       monitor: _monitor,
+      localBuilder: _localBuilder,
     );
     _monitor.isBackgroundWatcherActive = () => _zipWatcher.enabled && _zipWatcher.hasPermission;
     _monitor.onRestoreIdleWatcherNotification = () => _zipWatcher.ensureForegroundWatcherRunning();
@@ -104,6 +111,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _localBuilder.dispose();
     _zipWatcher.dispose();
     _monitor.dispose();
     _updater.dispose();
@@ -135,6 +143,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // Run permissions, GitHub sync, ZIP watcher, and updater asynchronously in background
     _nativeBridge.requestNotificationPermission();
     _updater.init();
+    _localBuilder.init();
     if (_api.hasToken) {
       _monitor.init().then((_) => _zipWatcher.init());
       _loadUserAndRepos();
@@ -448,6 +457,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         monitor: _monitor,
         updater: _updater,
         zipWatcher: _zipWatcher,
+        localBuilder: _localBuilder,
         nativeBridge: _nativeBridge,
         onSaveToken: _handleSaveToken,
         onLogout: _handleLogout,

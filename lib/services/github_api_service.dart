@@ -822,6 +822,111 @@ class GitHubApiService {
     _etagBodyCache.remove(latestKey);
   }
 
+  /// Creates a GitHub Release for [tagName] (or returns the existing one if the tag already has a release).
+  Future<({int id, String htmlUrl})> createOrGetRelease({
+    required String owner,
+    required String repo,
+    required String tagName,
+    required String name,
+    String body = '',
+  }) async {
+    final encodedTag = Uri.encodeComponent(tagName.trim());
+    final existing = await _get(
+      Uri.parse('$_baseUrl/repos/$owner/$repo/releases/tags/$encodedTag'),
+      headers: _headers,
+    );
+    if (existing.statusCode == 200) {
+      final data = _decodeBody(existing);
+      if (data is Map<String, dynamic>) {
+        return (
+          id: (data['id'] as num?)?.toInt() ?? 0,
+          htmlUrl: (data['html_url'] ?? '').toString(),
+        );
+      }
+    }
+    final res = await _post(
+      Uri.parse('$_baseUrl/repos/$owner/$repo/releases'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'tag_name': tagName.trim(),
+        'name': name.trim().isNotEmpty ? name.trim() : tagName.trim(),
+        'body': body,
+        'draft': false,
+        'prerelease': false,
+      }),
+    );
+    _ensureOk(res);
+    final data = _decodeBody(res) as Map<String, dynamic>;
+    final latestKey = '$_baseUrl/repos/$owner/$repo/releases/latest';
+    _etagCache.remove(latestKey);
+    _etagBodyCache.remove(latestKey);
+    return (
+      id: (data['id'] as num?)?.toInt() ?? 0,
+      htmlUrl: (data['html_url'] ?? '').toString(),
+    );
+  }
+
+  /// Uploads a local APK/asset file directly to a GitHub Release (replacing any existing asset with the same name).
+  Future<String> uploadReleaseAsset({
+    required String owner,
+    required String repo,
+    required int releaseId,
+    required String filePath,
+    required String assetName,
+  }) async {
+    final file = File(filePath);
+    if (!file.existsSync()) {
+      throw GitHubApiException(400, 'Không tìm thấy file APK để tải lên: $filePath');
+    }
+    // Remove existing asset with the same name if re-uploading
+    try {
+      final listRes = await _get(
+        Uri.parse('$_baseUrl/repos/$owner/$repo/releases/$releaseId/assets?per_page=100'),
+        headers: _headers,
+      );
+      if (listRes.statusCode == 200) {
+        final decoded = _decodeBody(listRes);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map<String, dynamic> &&
+                (item['name'] ?? '').toString().toLowerCase() == assetName.toLowerCase()) {
+              final assetId = (item['id'] as num?)?.toInt() ?? 0;
+              if (assetId > 0) {
+                await _delete(
+                  Uri.parse('$_baseUrl/repos/$owner/$repo/releases/assets/$assetId'),
+                  headers: _headers,
+                );
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    final bytes = await file.readAsBytes();
+    final uploadUri = Uri.parse(
+      'https://uploads.github.com/repos/$owner/$repo/releases/$releaseId/assets?name=${Uri.encodeComponent(assetName)}',
+    );
+    final res = await _post(
+      uploadUri,
+      headers: {
+        ..._headers,
+        'Content-Type': 'application/vnd.android.package-archive',
+      },
+      body: bytes,
+      timeout: const Duration(seconds: 90),
+    );
+    _ensureOk(res);
+    final data = _decodeBody(res);
+    final latestKey = '$_baseUrl/repos/$owner/$repo/releases/latest';
+    _etagCache.remove(latestKey);
+    _etagBodyCache.remove(latestKey);
+    if (data is Map<String, dynamic>) {
+      return (data['browser_download_url'] ?? '').toString();
+    }
+    return '';
+  }
+
   /// Keeps only the [keepCount] newest published GitHub Releases (>= 1) and deletes older releases + git tags.
   Future<int> pruneOldReleases(String owner, String repo, {required int keepCount}) async {
     if (keepCount < 1) return 0;

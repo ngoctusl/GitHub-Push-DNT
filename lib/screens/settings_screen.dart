@@ -5,6 +5,7 @@ import '../core/app_version.dart';
 import '../core/models.dart';
 import '../services/app_updater_service.dart';
 import '../services/build_monitor_manager.dart';
+import '../services/local_kotlin_builder_service.dart';
 import '../services/native_bridge_service.dart';
 import '../services/zip_auto_watcher_service.dart';
 
@@ -15,6 +16,7 @@ class SettingsScreen extends StatefulWidget {
   final BuildMonitorManager monitor;
   final AppUpdaterService updater;
   final ZipAutoWatcherService zipWatcher;
+  final LocalKotlinBuilderService localBuilder;
   final NativeBridgeService nativeBridge;
   final Future<void> Function(String token) onSaveToken;
   final Future<void> Function() onLogout;
@@ -27,6 +29,7 @@ class SettingsScreen extends StatefulWidget {
     required this.monitor,
     required this.updater,
     required this.zipWatcher,
+    required this.localBuilder,
     required this.nativeBridge,
     required this.onSaveToken,
     required this.onLogout,
@@ -38,7 +41,7 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObserver {
   static const String _githubNewTokenUrl =
-      'https://github.com/settings/tokens/new?description=GitHub-Push-DNT&scopes=repo,workflow';
+      'https://github.com/settings/tokens/new?description=GitHub-Push-DNT&scopes=repo,workflow,delete_repo';
 
   late final TextEditingController _tokenCtrl;
   bool _obscureToken = true;
@@ -429,11 +432,210 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     );
   }
 
+  Widget _localStatusChip(String label, bool ok) {
+    final c = ok ? const Color(0xFF16A34A) : const Color(0xFFD97706);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: c.withAlpha(24),
+        borderRadius: BorderRadius.circular(99),
+        border: Border.all(color: c.withAlpha(90)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(ok ? Icons.check_circle_rounded : Icons.schedule_rounded, size: 13, color: c),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: c),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocalKotlinBuilderCard() {
+    return AnimatedBuilder(
+      animation: widget.localBuilder,
+      builder: (context, _) {
+        final lb = widget.localBuilder;
+        final st = lb.envStatus;
+        final cs = Theme.of(context).colorScheme;
+        return Card(
+          elevation: 0,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+              color: st.isFullyReady && lb.enabled
+                  ? const Color(0xFF16A34A).withAlpha(110)
+                  : Theme.of(context).dividerColor,
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0EA5E9).withAlpha(26),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.bolt_rounded,
+                        size: 20,
+                        color: Color(0xFF0EA5E9),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Build Kotlin siêu tốc trên điện thoại',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            st.detail,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: st.isFullyReady
+                                  ? const Color(0xFF16A34A)
+                                  : cs.onSurfaceVariant,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: lb.enabled,
+                      onChanged: (v) => lb.setEnabled(v),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Tự nhận diện ZIP thuần Kotlin → build tăng dần trên máy (~15–45s qua Termux) → cài APK ngay & tự đẩy code [skip ci] + upload APK lên GitHub Release. App Flutter vẫn tự động dùng GitHub Actions.',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant, height: 1.35),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _localStatusChip(
+                      st.termuxInstalled ? 'Termux: Đã cài' : 'Termux: Chưa cài',
+                      st.termuxInstalled,
+                    ),
+                    _localStatusChip(
+                      st.runCommandGranted ? 'RUN_COMMAND: Đã cấp' : 'RUN_COMMAND: Chưa cấp',
+                      st.runCommandGranted,
+                    ),
+                    _localStatusChip(
+                      st.envReady ? 'JDK 17 + SDK: Sẵn sàng' : 'JDK 17 + SDK: Chưa cài',
+                      st.envReady,
+                    ),
+                  ],
+                ),
+                if (lb.enabled) ...[
+                  const SizedBox(height: 6),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text(
+                      'Tự mở cài đặt APK ngay khi build xong',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    value: lb.autoInstallApk,
+                    onChanged: (v) => lb.setAutoInstallApk(v),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (st.termuxInstalled && !st.runCommandGranted)
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          await widget.nativeBridge.requestTermuxRunCommandPermission();
+                          await Future.delayed(const Duration(milliseconds: 400));
+                          await lb.refreshEnvStatus();
+                        },
+                        icon: const Icon(Icons.security_rounded, size: 16),
+                        label: const Text('Cấp quyền Termux', style: TextStyle(fontSize: 12)),
+                      ),
+                    FilledButton.icon(
+                      onPressed: () async {
+                        await lb.ensureBuilderScriptsOnDisk();
+                        await Clipboard.setData(
+                          const ClipboardData(
+                            text: LocalKotlinBuilderService.oneLineTermuxSetupCommand,
+                          ),
+                        );
+                        final opened = await widget.nativeBridge.openTermuxApp();
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              opened
+                                  ? 'Đã copy lệnh cài! Trong Termux, ấn giữ → Paste → Enter để cài tự động.'
+                                  : 'Đã copy lệnh cài! Hãy cài Termux từ F-Droid trước, rồi dán lệnh vào Termux.',
+                            ),
+                            backgroundColor: const Color(0xFF0284C7),
+                            duration: const Duration(seconds: 5),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.terminal_rounded, size: 16),
+                      label: const Text(
+                        'Copy lệnh cài & Mở Termux',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        await lb.ensureBuilderScriptsOnDisk();
+                        final fresh = await lb.refreshEnvStatus();
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(fresh.detail),
+                            backgroundColor: fresh.isFullyReady
+                                ? const Color(0xFF15803D)
+                                : const Color(0xFFD97706),
+                            duration: const Duration(seconds: 3),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('Kiểm tra lại', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
+        _buildLocalKotlinBuilderCard(),
+        const SizedBox(height: 12),
         // GitHub Account & 1-Tap Login Token Card (collapsed when connected to avoid accidental logout)
         Builder(
           builder: (context) {
