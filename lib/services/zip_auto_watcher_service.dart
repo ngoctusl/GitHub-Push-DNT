@@ -1580,7 +1580,19 @@ class ZipAutoWatcherService extends ChangeNotifier {
             },
           );
 
-          if (!buildRes.success || buildRes.apkPath == null) {
+          if (buildRes.isEnvError) {
+            // Termux didn't respond (e.g. HyperOS background restriction): NEVER spam Gemini!
+            // Fall through seamlessly to normal GitHub Actions push so the update still builds.
+            await nativeBridge.showAlertNotification(
+              id: notifId,
+              title: '$dispName • Chuyển sang GitHub Actions',
+              body: 'Termux chưa phản hồi nền — tự động đẩy code lên GitHub build như bình thường.',
+              status: 'uploading',
+              isError: false,
+              openTab: 'projects',
+              progress: 10,
+            );
+          } else if (!buildRes.success || buildRes.apkPath == null) {
             monitor.clearPreBuildStage(targetRepo.fullName);
             _failedPushCooldown[item.signature] = DateTime.now();
             item.isPushing = false;
@@ -1607,6 +1619,8 @@ class ZipAutoWatcherService extends ChangeNotifier {
             }
             return;
           }
+
+          if (!buildRes.isEnvError && buildRes.success && buildRes.apkPath != null) {
 
           // Local build succeeded! Push source with [skip ci] + upload APK directly to GitHub Release
           monitor.setPreBuildStage(
@@ -1686,6 +1700,7 @@ class ZipAutoWatcherService extends ChangeNotifier {
           item.isPushing = false;
           notifyListeners();
           return;
+          }
         }
       }
       final runningBeforePush = monitor.runsForRepo(targetRepo.fullName).where((r) => r.isRunning).toList();

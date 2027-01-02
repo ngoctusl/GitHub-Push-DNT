@@ -601,6 +601,30 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         style: TextStyle(fontSize: 12),
                       ),
                     ),
+                    if (st.isFullyReady)
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          await lb.ensureBuilderScriptsOnDisk();
+                          await Clipboard.setData(
+                            const ClipboardData(
+                              text: 'bash /sdcard/Download/DNT_Builder/dnt_daemon.sh',
+                            ),
+                          );
+                          await widget.nativeBridge.openTermuxApp();
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Đã copy lệnh Daemon! Dán vào Termux + Enter (không lo HyperOS chặn chạy nền).',
+                              ),
+                              backgroundColor: Color(0xFF0284C7),
+                              duration: Duration(seconds: 5),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                        label: const Text('Bật Daemon nền', style: TextStyle(fontSize: 12)),
+                      ),
                     OutlinedButton.icon(
                       onPressed: () async {
                         await lb.ensureBuilderScriptsOnDisk();

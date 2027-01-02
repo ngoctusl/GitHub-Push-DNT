@@ -23,6 +23,7 @@ class LocalBuilderEnvStatus {
 
 class LocalBuildResult {
   final bool success;
+  final bool isEnvError;
   final String? apkPath;
   final int durationSec;
   final String errorSummary;
@@ -30,6 +31,7 @@ class LocalBuildResult {
 
   const LocalBuildResult({
     required this.success,
+    this.isEnvError = false,
     required this.apkPath,
     required this.durationSec,
     required this.errorSummary,
@@ -43,6 +45,8 @@ class LocalKotlinBuilderService extends ChangeNotifier {
   static const String buildScriptPath = '$builderDirPath/dnt_build.sh';
   static const String readyMarkerPath = '$builderDirPath/ready.json';
   static const String jobsDirPath = '$builderDirPath/jobs';
+  static const String queueDirPath = '$builderDirPath/queue';
+  static const String daemonScriptPath = '$builderDirPath/dnt_daemon.sh';
   static const String apksDirPath = '$builderDirPath/apks';
 
   static const String oneLineTermuxSetupCommand =
@@ -153,9 +157,11 @@ class LocalKotlinBuilderService extends ChangeNotifier {
     try {
       Directory(builderDirPath).createSync(recursive: true);
       Directory(jobsDirPath).createSync(recursive: true);
+      Directory(queueDirPath).createSync(recursive: true);
       Directory(apksDirPath).createSync(recursive: true);
       File(setupScriptPath).writeAsStringSync(_setupScriptContent);
       File(buildScriptPath).writeAsStringSync(_buildScriptContent);
+      File(daemonScriptPath).writeAsStringSync(_daemonScriptContent);
     } catch (_) {}
   }
 
@@ -196,6 +202,10 @@ class LocalKotlinBuilderService extends ChangeNotifier {
 
     File(jobEnvPath).writeAsStringSync('$envContent\n');
     File(statusPath).writeAsStringSync('status=queued\nstage=Đang gửi lệnh sang Termux...\npercent=5\n');
+    // Also place an atomic queue copy so dnt_daemon.sh picks it up even if HyperOS blocks RUN_COMMAND
+    final qTmp = File('$queueDirPath/$jobId.tmp');
+    qTmp.writeAsStringSync('$envContent\n');
+    qTmp.renameSync('$queueDirPath/$jobId.env');
 
     isBuilding = true;
     activeBuildRepo = repoFullName;
@@ -215,14 +225,30 @@ class LocalKotlinBuilderService extends ChangeNotifier {
       );
       if (launch['ok'] != true) {
         final err = (launch['error'] ?? 'Không thể gọi Termux RUN_COMMAND').toString();
-        return LocalBuildResult(
-          success: false,
-          apkPath: null,
-          durationSec: DateTime.now().difference(startedAt).inSeconds,
-          errorSummary:
-              'Không khởi chạy được Termux: $err. Hãy kiểm tra quyền RUN_COMMAND và allow-external-apps=true trong Termux.',
-          logPath: logPath,
-        );
+        // Still wait briefly in case Termux background daemon picks up the queued job
+        bool pickedByDaemon = false;
+        for (int w = 0; w < 6; w++) {
+          await Future.delayed(const Duration(milliseconds: 1000));
+          final st = (_parseKeyValueFile(statusPath)['status'] ?? 'queued').trim();
+          if (st != 'queued') {
+            pickedByDaemon = true;
+            break;
+          }
+        }
+        if (!pickedByDaemon) {
+          try {
+            File('$queueDirPath/$jobId.env').deleteSync();
+          } catch (_) {}
+          return LocalBuildResult(
+            success: false,
+            isEnvError: true,
+            apkPath: null,
+            durationSec: DateTime.now().difference(startedAt).inSeconds,
+            errorSummary:
+                'HyperOS chặn gọi nền Termux ($err). Hãy bật Tự khởi chạy + Hiển thị trên ứng dụng khác cho Termux.',
+            logPath: logPath,
+          );
+        }
       }
 
       // Poll status file until success/failed or timeout (10 min max)
@@ -246,13 +272,17 @@ class LocalKotlinBuilderService extends ChangeNotifier {
 
         if (st == 'queued') {
           stuckQueuedSec++;
-          if (stuckQueuedSec >= 20) {
+          if (stuckQueuedSec >= 10) {
+            try {
+              File('$queueDirPath/$jobId.env').deleteSync();
+            } catch (_) {}
             return LocalBuildResult(
               success: false,
+              isEnvError: true,
               apkPath: null,
               durationSec: DateTime.now().difference(startedAt).inSeconds,
               errorSummary:
-                  'Termux không phản hồi sau 25 giây. Hãy mở Termux 1 lần và kiểm tra allow-external-apps=true đã bật chưa.',
+                  'Termux không phản hồi sau 12 giây (HyperOS thường chặn dịch vụ nền nếu chưa bật Tự khởi chạy & Hiển thị trên ứng dụng khác cho Termux).',
               logPath: logPath,
             );
           }
@@ -407,6 +437,13 @@ fi
 # shellcheck disable=SC1090
 source "$JOB_ENV"
 
+# Atomic lock so RUN_COMMAND and dnt_daemon.sh never run the same job twice
+LOCK_DIR="${STATUS_FILE}.lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  exit 0
+fi
+trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+
 START_TS=$(date +%s)
 update_status() {
   local st="$1"
@@ -514,5 +551,26 @@ OUT_APK="$OUT_APK_DIR/${REPO_NAME}-v${VERSION_NAME}.apk"
 cp -f "$BUILT_APK" "$OUT_APK"
 update_status "success" "Hoàn tất build trên máy (${DUR}s)" "100" "$(printf 'duration_sec=%s\napk_path=%s' "$DUR" "$OUT_APK")"
 exit 0
+''';
+
+  static const String _daemonScriptContent = r'''#!/data/data/com.termux/files/usr/bin/bash
+echo "=========================================="
+echo "  DNT Local Kotlin Builder Daemon (0% CPU)"
+echo "  Dang cho lenh build tu GitHub Push - DNT"
+echo "=========================================="
+termux-wake-lock 2>/dev/null || true
+QUEUE_DIR="/sdcard/Download/DNT_Builder/queue"
+mkdir -p "$QUEUE_DIR"
+while true; do
+  for f in "$QUEUE_DIR"/*.env; do
+    [ -f "$f" ] || continue
+    CLAIMED="${f}.running"
+    mv "$f" "$CLAIMED" 2>/dev/null || continue
+    echo "[$(date +%H:%M:%S)] Nhan lenh build: $(basename "$f")"
+    bash /sdcard/Download/DNT_Builder/dnt_build.sh "$CLAIMED"
+    rm -f "$CLAIMED"
+  done
+  sleep 1
+done
 ''';
 }
